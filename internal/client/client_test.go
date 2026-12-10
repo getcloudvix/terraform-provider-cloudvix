@@ -129,3 +129,24 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
 		t.Fatal("a redirect must be an error")
 	}
 }
+
+func TestWritesWithIdempotencyKeyAreRetried(t *testing.T) {
+	var n int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&n, 1) == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(503)
+			_, _ = w.Write([]byte(`{"error":{"code":"catalog_unavailable","message":"retry"}}`))
+			return
+		}
+		if r.Header.Get("Idempotency-Key") != "k1" {
+			t.Errorf("the same key must be sent again")
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	c, _ := New(srv.URL, "k", "t")
+	if err := c.Do(context.Background(), http.MethodPost, "/servers", strings.NewReader("{}"), map[string]string{"Idempotency-Key": "k1"}, nil); err != nil || n != 2 {
+		t.Fatalf("err=%v calls=%d", err, n)
+	}
+}

@@ -338,3 +338,13 @@ func TestSSHKeyDataSourceLookups(t *testing.T) {
 		t.Fatal("unknown id must be an error")
 	}
 }
+
+func tfsdkEmptyState(sr resource.SchemaResponse) tfsdk.State { return emptyState(sr) }
+
+func planForServer(t *testing.T, sr resource.SchemaResponse, m serverModel) tfsdk.Plan {
+	p := tfsdk.Plan{Schema: sr.Schema, Raw: tftypes.NewValue(sr.Schema.Type().TerraformType(context.Background()), nil)}
+	if d := p.Set(context.Background(), &m); d.HasError() {
+		t.Fatal(d)
+	}
+	return p
+}

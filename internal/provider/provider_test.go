@@ -50,14 +50,14 @@ func configure(t *testing.T, key, url string) provider.ConfigureResponse {
 	p := New("test")()
 	var sr provider.SchemaResponse
 	p.Schema(ctx, provider.SchemaRequest{}, &sr)
-	obj := tftypes.Object{AttributeTypes: map[string]tftypes.Type{"api_key": tftypes.String, "api_url": tftypes.String}}
+	obj := tftypes.Object{AttributeTypes: map[string]tftypes.Type{"api_key": tftypes.String, "api_url": tftypes.String, "max_hourly_price": tftypes.String}}
 	val := func(s string) tftypes.Value {
 		if s == "" {
 			return tftypes.NewValue(tftypes.String, nil)
 		}
 		return tftypes.NewValue(tftypes.String, s)
 	}
-	cfg := tfsdk.Config{Schema: sr.Schema, Raw: tftypes.NewValue(obj, map[string]tftypes.Value{"api_key": val(key), "api_url": val(url)})}
+	cfg := tfsdk.Config{Schema: sr.Schema, Raw: tftypes.NewValue(obj, map[string]tftypes.Value{"api_key": val(key), "api_url": val(url), "max_hourly_price": val("")})}
 	var resp provider.ConfigureResponse
 	p.Configure(ctx, provider.ConfigureRequest{Config: cfg}, &resp)
 	return resp

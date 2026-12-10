@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -24,8 +25,9 @@ func New(version string) func() provider.Provider {
 }
 
 type providerModel struct {
-	APIKey types.String `tfsdk:"api_key"`
-	APIURL types.String `tfsdk:"api_url"`
+	APIKey         types.String `tfsdk:"api_key"`
+	APIURL         types.String `tfsdk:"api_url"`
+	MaxHourlyPrice types.String `tfsdk:"max_hourly_price"`
 }
 
 func (p *cloudvixProvider) Metadata(_ context.Context, _ provider.MetadataRequest, resp *provider.MetadataResponse) {
@@ -46,6 +48,10 @@ func (p *cloudvixProvider) Schema(_ context.Context, _ provider.SchemaRequest, r
 				Description: "API address. Default `https://api.cloudvix.com/v1`; also `CLOUDVIX_API_URL`. Must be https.",
 				Optional:    true,
 			},
+			"max_hourly_price": schema.StringAttribute{
+				Description: "Safety limit in euros: a server whose hourly price is higher is not ordered (checked with the price estimate before every order). Example `\"0.05\"`. Also `CLOUDVIX_MAX_HOURLY_PRICE`.",
+				Optional:    true,
+			},
 		},
 	}
 }
@@ -57,7 +63,7 @@ func (p *cloudvixProvider) Configure(ctx context.Context, req provider.Configure
 		return
 	}
 	// Values known only after apply cannot be used to build a client yet.
-	if cfg.APIKey.IsUnknown() || cfg.APIURL.IsUnknown() {
+	if cfg.APIKey.IsUnknown() || cfg.APIURL.IsUnknown() || cfg.MaxHourlyPrice.IsUnknown() {
 		return
 	}
 	key := os.Getenv("CLOUDVIX_API_KEY")
@@ -67,6 +73,10 @@ func (p *cloudvixProvider) Configure(ctx context.Context, req provider.Configure
 	url := os.Getenv("CLOUDVIX_API_URL")
 	if !cfg.APIURL.IsNull() {
 		url = cfg.APIURL.ValueString()
+	}
+	maxPrice := os.Getenv("CLOUDVIX_MAX_HOURLY_PRICE")
+	if !cfg.MaxHourlyPrice.IsNull() {
+		maxPrice = cfg.MaxHourlyPrice.ValueString()
 	}
 	if key == "" {
 		resp.Diagnostics.AddError("Missing API key",
@@ -78,12 +88,16 @@ func (p *cloudvixProvider) Configure(ctx context.Context, req provider.Configure
 		resp.Diagnostics.AddError("Invalid provider configuration", err.Error())
 		return
 	}
+	if err := c.SetMaxHourlyPrice(maxPrice); err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("max_hourly_price"), "Invalid max_hourly_price", err.Error())
+		return
+	}
 	resp.DataSourceData = c
 	resp.ResourceData = c
 }
 
 func (p *cloudvixProvider) Resources(context.Context) []func() resource.Resource {
-	return []func() resource.Resource{NewSSHKeyResource}
+	return []func() resource.Resource{NewSSHKeyResource, NewServerResource}
 }
 
 func (p *cloudvixProvider) DataSources(context.Context) []func() datasource.DataSource {
