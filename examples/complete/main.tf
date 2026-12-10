@@ -1,7 +1,8 @@
 terraform {
   required_providers {
     cloudvix = {
-      source = "getcloudvix/cloudvix"
+      source  = "getcloudvix/cloudvix"
+      version = "~> 0.1"
     }
   }
 }

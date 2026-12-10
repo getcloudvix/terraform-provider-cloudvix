@@ -1,14 +1,16 @@
 # Publishes a signed release when a version tag (vX.Y.Z) is pushed.
-# Needs the repository secrets GPG_PRIVATE_KEY and PASSPHRASE (set by the owner; never commit them).
+# Needs the secrets GPG_PRIVATE_KEY and PASSPHRASE in the GitHub Environment "release" (set by the owner; never commit them).
+# Protect that environment with a required reviewer and protect the tag pattern v* so only maintainers can create release tags.
 name: release
 on:
   push:
-    tags: ["v*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
 permissions:
   contents: write
 jobs:
   goreleaser:
     runs-on: ubuntu-latest
+    environment: release
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -27,4 +29,5 @@ jobs:
       - run: go run github.com/goreleaser/goreleaser/v2@v2.12.0 release --clean
         env:
           GPG_FINGERPRINT: ${{ steps.gpg.outputs.fingerprint }}
+          GPG_PASSPHRASE: ${{ secrets.PASSPHRASE }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
