@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -25,6 +26,8 @@ var (
 	_ resource.Resource                = &snapshotResource{}
 	_ resource.ResourceWithImportState = &snapshotResource{}
 )
+
+var idRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 func NewSnapshotResource() resource.Resource { return &snapshotResource{} }
 
@@ -118,7 +121,8 @@ func (r *snapshotResource) Create(ctx context.Context, req resource.CreateReques
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, snapshotFromAPI(snap, serverID, plan))...)
 
-	deadline := time.Now().Add(time.Duration(plan.CreateTimeout.ValueInt64()) * timeoutUnit)
+	started := time.Now()
+	deadline := started.Add(time.Duration(plan.CreateTimeout.ValueInt64()) * timeoutUnit)
 	failures := 0
 	for snap.Status == "creating" {
 		if time.Now().After(deadline) {
@@ -126,19 +130,39 @@ func (r *snapshotResource) Create(ctx context.Context, req resource.CreateReques
 				"It stays in state as tainted; the next apply replaces it. For slow snapshots raise create_timeout_minutes.")
 			return
 		}
-		if err := sleepCtx(ctx, pollPause); err != nil {
+		// Snapshots take minutes: poll every pollPause at first, then 5 times slower after the first minute.
+		interval := pollPause
+		if time.Since(started) > timeoutUnit {
+			interval = 5 * pollPause
+		}
+		if err := sleepCtx(ctx, interval); err != nil {
 			resp.Diagnostics.AddWarning("Could not confirm that the snapshot is available", "It was started and is saved in state. "+err.Error())
 			return
 		}
 		next, err := r.client.GetSnapshot(ctx, serverID, snap.ID)
 		if err != nil {
-			failures++
-			if !transient(err) || failures > 5 {
+			var ae *client.APIError
+			switch {
+			case client.IsNotFound(err):
+				resp.State.RemoveResource(ctx)
+				resp.Diagnostics.AddError("The snapshot disappeared while it was being created", err.Error())
+				return
+			case errors.As(err, &ae) && (ae.Status == 401 || ae.Status == 403):
+				resp.Diagnostics.AddError("Could not check the snapshot (permission)", err.Error()+"\nThe snapshot was started and is saved in state; check the key rights (`read`).")
+				return
+			case errors.As(err, &ae) && ae.Status == 429:
+				// Rate limited: not a failure, wait longer and keep going (until the timeout).
+				if serr := sleepCtx(ctx, 5*pollPause); serr != nil {
+					return
+				}
+				continue
+			case !transient(err) || failures >= 5:
 				resp.Diagnostics.AddWarning("Could not confirm that the snapshot is available",
 					"It was started and is saved in state, but waiting failed: "+err.Error()+"\nRun `terraform apply` or `terraform refresh` again.")
 				return
 			}
-			if err := sleepCtx(ctx, pollPause<<uint(failures)); err != nil {
+			failures++
+			if serr := sleepCtx(ctx, pollPause<<uint(failures)); serr != nil {
 				return
 			}
 			continue
@@ -148,13 +172,25 @@ func (r *snapshotResource) Create(ctx context.Context, req resource.CreateReques
 		resp.Diagnostics.Append(resp.State.Set(ctx, snapshotFromAPI(snap, serverID, plan))...)
 	}
 	if snap.Status != "available" {
-		detail := fmt.Sprintf("The snapshot ended in status %q.", snap.Status)
+		detail := fmt.Sprintf("The snapshot ended in status %q. Nothing is charged for snapshots.", snap.Status)
 		if derr := r.deleteSnapshotWithRetry(ctx, serverID, snap.ID, time.Minute); derr != nil {
-			detail += " It could not be removed automatically (" + derr.Error() + "): delete it in the console."
+			// Keep it in state (tainted) so a later apply can remove it; a leftover would use one of the server's snapshot places.
+			detail += " It could not be removed automatically (" + derr.Error() + "). It stays in state and is replaced on the next apply."
+			if isForbidden(derr) {
+				detail += " " + snapshotDeleteHint
+			}
+		} else {
+			resp.State.RemoveResource(ctx)
 		}
-		resp.State.RemoveResource(ctx)
 		resp.Diagnostics.AddError("The snapshot could not be created", detail)
 	}
+}
+
+const snapshotDeleteHint = "Deleting snapshots needs a key with the `snapshots:delete` right and the permission \"Allow snapshot deletes\" (set when the key is created)."
+
+func isForbidden(err error) bool {
+	var ae *client.APIError
+	return errors.As(err, &ae) && ae.Status == 403
 }
 
 // deleteSnapshotWithRetry deletes a snapshot, waiting while it is still being created (409), without hammering.
@@ -193,7 +229,10 @@ func (r *snapshotResource) Read(ctx context.Context, req resource.ReadRequest, r
 		resp.Diagnostics.AddError("Could not read the snapshot", err.Error())
 		return
 	}
-	if snap.Status == "deleting" {
+	if snap.Status == "deleting" || snap.Status == "failed" {
+		if snap.Status == "failed" {
+			resp.Diagnostics.AddWarning("Snapshot has failed", "The snapshot "+snap.ID+" failed and is dropped from state; the next apply takes a new one. Remove the failed one in the console if it is still listed.")
+		}
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -221,9 +260,8 @@ func (r *snapshotResource) Delete(ctx context.Context, req resource.DeleteReques
 	serverID, id := state.ServerID.ValueString(), state.ID.ValueString()
 	if err := r.deleteSnapshotWithRetry(ctx, serverID, id, deleteTimeout); err != nil {
 		detail := err.Error()
-		var ae *client.APIError
-		if errors.As(err, &ae) && ae.Status == 403 {
-			detail += "\nDeleting snapshots needs a key with the `snapshots:delete` right and the permission \"Allow snapshot deletes\" (set when the key is created)."
+		if isForbidden(err) {
+			detail += "\n" + snapshotDeleteHint
 		}
 		resp.Diagnostics.AddError("Could not delete the snapshot", detail)
 		return
@@ -242,8 +280,8 @@ func (r *snapshotResource) Delete(ctx context.Context, req resource.DeleteReques
 }
 
 func (r *snapshotResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	parts := strings.Split(req.ID, "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+	parts := strings.Split(strings.TrimSpace(req.ID), "/")
+	if len(parts) != 2 || !idRE.MatchString(parts[0]) || !idRE.MatchString(parts[1]) {
 		resp.Diagnostics.AddError("Invalid import id", "Use `terraform import <address> <server_id>/<snapshot_id>`.")
 		return
 	}

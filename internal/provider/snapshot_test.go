@@ -29,6 +29,7 @@ type fakeSnaps struct {
 	deleteBusy  int
 	deny        bool
 	getCount    int
+	getStatus   int
 }
 
 func (f *fakeSnaps) handler(t *testing.T) http.Handler {
@@ -67,6 +68,10 @@ func (f *fakeSnaps) handler(t *testing.T) http.Handler {
 			write(201, s)
 		case r.Method == "GET" && strings.Contains(r.URL.Path, "/snapshots/"):
 			f.getCount++
+			if f.getStatus != 0 {
+				e(f.getStatus, "x", "denied or gone")
+				return
+			}
 			s, ok := f.snaps[r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]]
 			if !ok {
 				e(404, "not_found", "No such snapshot.")
@@ -230,5 +235,68 @@ func TestSnapshotSchemaValid(t *testing.T) {
 	(&snapshotResource{}).Schema(context.Background(), resource.SchemaRequest{}, &sr)
 	if d := sr.Schema.ValidateImplementation(context.Background()); d.HasError() {
 		t.Fatal(d)
+	}
+}
+
+func TestSnapshotFailedWithForbiddenDeleteStaysInStateWithHint(t *testing.T) {
+	f := &fakeSnaps{snaps: map[string]*client.Snapshot{}, statuses: []string{"failed"}, deny: true}
+	r, sr := newSnapResource(t, f)
+	resp := snapCreate(t, r, sr, types.StringUnknown())
+	if !resp.Diagnostics.HasError() || resp.State.Raw.IsNull() {
+		t.Fatalf("a failed snapshot that cannot be removed must stay in state: %v", resp.Diagnostics)
+	}
+	if !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "Allow snapshot deletes") {
+		t.Fatal("the permission hint is missing")
+	}
+}
+
+func TestSnapshotNotFoundWhileWaitingIsAnError(t *testing.T) {
+	f := &fakeSnaps{snaps: map[string]*client.Snapshot{}, getStatus: 404}
+	r, sr := newSnapResource(t, f)
+	resp := snapCreate(t, r, sr, types.StringUnknown())
+	if !resp.Diagnostics.HasError() || !resp.State.Raw.IsNull() {
+		t.Fatalf("a vanished snapshot is an error and leaves no state: %v", resp.Diagnostics)
+	}
+	g := &fakeSnaps{snaps: map[string]*client.Snapshot{}, getStatus: 403}
+	r2, sr2 := newSnapResource(t, g)
+	resp2 := snapCreate(t, r2, sr2, types.StringUnknown())
+	if !resp2.Diagnostics.HasError() {
+		t.Fatal("a permission problem while waiting must be an error")
+	}
+}
+
+func TestSnapshotRateLimitWhileWaitingKeepsWaiting(t *testing.T) {
+	f := &fakeSnaps{snaps: map[string]*client.Snapshot{}, getStatus: 429}
+	r, sr := newSnapResource(t, f)
+	timeoutUnit = 60 * time.Millisecond
+	defer func() { timeoutUnit = time.Minute }()
+	resp := snapCreate(t, r, sr, types.StringUnknown())
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Summary(), "in time") {
+		t.Fatalf("429s are waited out until the timeout, not given up on: %v", resp.Diagnostics)
+	}
+}
+
+func TestSnapshotReadDropsFailed(t *testing.T) {
+	f := &fakeSnaps{snaps: map[string]*client.Snapshot{}, statuses: []string{"available"}}
+	r, sr := newSnapResource(t, f)
+	resp := snapCreate(t, r, sr, types.StringUnknown())
+	f.statuses = []string{"failed"}
+	rr := resource.ReadResponse{State: resp.State}
+	r.Read(context.Background(), resource.ReadRequest{State: resp.State}, &rr)
+	if rr.Diagnostics.HasError() || !rr.State.Raw.IsNull() || len(rr.Diagnostics.Warnings()) == 0 {
+		t.Fatalf("a failed snapshot must be dropped with a warning: %v", rr.Diagnostics)
+	}
+}
+
+func TestSnapshotImportRefusesOddIds(t *testing.T) {
+	var sr resource.SchemaResponse
+	r := &snapshotResource{}
+	r.Schema(context.Background(), resource.SchemaRequest{}, &sr)
+	for _, bad := range []string{"../x", "a/..", "a%2Fb/c", "a b/c", " /c"} {
+		ir := resource.ImportStateResponse{State: emptyState(sr)}
+		r.ImportState(context.Background(), resource.ImportStateRequest{ID: bad}, &ir)
+		if !ir.Diagnostics.HasError() {
+			t.Errorf("%q must be refused", bad)
+		}
 	}
 }

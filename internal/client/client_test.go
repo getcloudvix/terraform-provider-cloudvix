@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -148,5 +149,19 @@ func TestWritesWithIdempotencyKeyAreRetried(t *testing.T) {
 	c, _ := New(srv.URL, "k", "t")
 	if err := c.Do(context.Background(), http.MethodPost, "/servers", strings.NewReader("{}"), map[string]string{"Idempotency-Key": "k1"}, nil); err != nil || n != 2 {
 		t.Fatalf("err=%v calls=%d", err, n)
+	}
+}
+
+func TestPathsWithDotSegmentsAreRefused(t *testing.T) {
+	c, _ := New("http://127.0.0.1:1", "k", "t")
+	for _, id := range []string{"..", "."} {
+		_, err := c.GetServer(context.Background(), id, 0)
+		if err == nil || !strings.Contains(err.Error(), "invalid id") {
+			t.Errorf("id %q must be refused before any request: %v", id, err)
+		}
+	}
+	// other odd ids are escaped into one path segment, so they can only name a (missing) object
+	if got := "/servers/" + url.PathEscape("a/../b"); strings.Contains(got[len("/servers/"):], "/") {
+		t.Errorf("slashes must be escaped: %s", got)
 	}
 }

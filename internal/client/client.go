@@ -130,6 +130,9 @@ func (c *Client) Do(ctx context.Context, method, path string, body io.Reader, he
 
 // doStatus is Do that also returns the HTTP status of the successful answer.
 func (c *Client) doStatus(ctx context.Context, method, path string, body io.Reader, headers map[string]string, out any) (int, error) {
+	if err := checkPath(path); err != nil {
+		return 0, err
+	}
 	var payload []byte
 	if body != nil {
 		b, err := io.ReadAll(io.LimitReader(body, maxBody+1))
@@ -255,4 +258,18 @@ func requestID(h http.Header) string {
 		id = id[:100]
 	}
 	return id
+}
+
+// checkPath refuses paths with dot segments or encoded slashes, so an id typed by a user (for example in
+// `terraform import`) can never point at another endpoint.
+func checkPath(p string) error {
+	if i := strings.IndexByte(p, '?'); i >= 0 {
+		p = p[:i]
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "." || seg == ".." || strings.Contains(strings.ToLower(seg), "%2f") || strings.Contains(seg, "\\") {
+			return errors.New("invalid id in request path")
+		}
+	}
+	return nil
 }
