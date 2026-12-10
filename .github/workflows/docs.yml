@@ -1,18 +1,20 @@
-# Regenerates docs/ with tfplugindocs. On a PR from this repository the fresh docs are committed to the branch by
-# the workflow (same-repo branches only, never forks); anywhere else an out-of-date docs/ fails the job.
+# Checks that docs/ is what tfplugindocs generates from the provider schema and templates/examples.
+# Read-only: it never pushes. If it fails, run
+#   go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs@v0.22.0 generate --provider-name cloudvix
+# (needs a terraform or tofu binary on PATH) and commit docs/.
 name: docs
 on:
   pull_request:
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 jobs:
   docs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ github.head_ref || github.ref }}
+          persist-credentials: false
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
           go-version-file: go.mod
@@ -20,17 +22,7 @@ jobs:
         with:
           terraform_wrapper: false
       - run: go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs@v0.22.0 generate --provider-name cloudvix
-      - name: commit fresh docs (same-repository PR branches only)
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        run: |
-          git add -A docs
-          if ! git diff --cached --quiet; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "Regenerate docs"
-            git push
-          fi
       - name: docs are up to date
         run: |
           git add -N docs
-          git diff --exit-code docs || { echo "docs/ is out of date: run tfplugindocs generate and commit"; exit 1; }
+          git diff --exit-code docs || { echo "docs/ is out of date: regenerate with tfplugindocs and commit"; exit 1; }
