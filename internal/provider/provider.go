@@ -97,7 +97,7 @@ func (p *cloudvixProvider) Configure(ctx context.Context, req provider.Configure
 }
 
 func (p *cloudvixProvider) Resources(context.Context) []func() resource.Resource {
-	return []func() resource.Resource{NewSSHKeyResource, NewServerResource}
+	return []func() resource.Resource{NewSSHKeyResource, NewServerResource, NewSnapshotResource}
 }
 
 func (p *cloudvixProvider) DataSources(context.Context) []func() datasource.DataSource {
