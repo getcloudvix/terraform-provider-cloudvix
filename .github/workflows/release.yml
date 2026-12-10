@@ -1,0 +1,30 @@
+# Publishes a signed release when a version tag (vX.Y.Z) is pushed.
+# Needs the repository secrets GPG_PRIVATE_KEY and PASSPHRASE (set by the owner; never commit them).
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  goreleaser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+      - run: go test -race ./...
+      - name: Import GPG key
+        id: gpg
+        run: |
+          printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          echo "fingerprint=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')" >> "$GITHUB_OUTPUT"
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+      - run: go run github.com/goreleaser/goreleaser/v2@v2.12.0 release --clean
+        env:
+          GPG_FINGERPRINT: ${{ steps.gpg.outputs.fingerprint }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
