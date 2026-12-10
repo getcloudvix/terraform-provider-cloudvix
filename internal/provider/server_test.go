@@ -33,6 +33,8 @@ type fakeCloud struct {
 	getFailAll    bool   // every GET of a server answers 500 once failGetAfter is set
 	postPrice     string // hourly price in the order answer
 	deleteInvalid int    // answer this many DELETEs with 409 invalid_state
+	deleteBusy    int    // answer this many DELETEs with 409 action_in_progress
+	actionBusy    int    // answer this many power actions with 409 action_in_progress
 	deleteFails   bool   // DELETE answers 500 always
 	getCount      int
 	deleteCalls   int
@@ -121,6 +123,11 @@ func (f *fakeCloud) handler(t *testing.T) http.Handler {
 				write(500, map[string]any{"error": map[string]string{"code": "internal_error", "message": "boom"}})
 				return
 			}
+			if f.actionBusy > 0 {
+				f.actionBusy--
+				write(409, map[string]any{"error": map[string]string{"code": "action_in_progress", "message": "The server is still changing state."}})
+				return
+			}
 			f.actions = append(f.actions, b["type"])
 			for _, s := range f.servers {
 				if b["type"] == "stop" {
@@ -137,6 +144,11 @@ func (f *fakeCloud) handler(t *testing.T) http.Handler {
 			f.deleteCalls++
 			if f.deleteFails {
 				write(500, map[string]any{"error": map[string]string{"code": "internal_error", "message": "boom"}})
+				return
+			}
+			if f.deleteBusy > 0 {
+				f.deleteBusy--
+				write(409, map[string]any{"error": map[string]string{"code": "action_in_progress", "message": "The server is still changing state."}})
 				return
 			}
 			if f.deleteInvalid > 0 {
@@ -459,5 +471,26 @@ func TestServerStopFailureAfterCreateKeepsServer(t *testing.T) {
 	resp := doCreate(t, r, sr, m)
 	if resp.Diagnostics.HasError() || resp.State.Raw.IsNull() {
 		t.Fatal(resp.Diagnostics)
+	}
+}
+
+// Found by the first run against DEV: right after a stop the data centre still answers 409 action_in_progress.
+func TestServerBusyAnswersAreWaitedOut(t *testing.T) {
+	f := &fakeCloud{servers: map[string]*client.Server{}, statuses: []string{"running"}, actionBusy: 2, deleteBusy: 2}
+	r, sr := newServerResource(t, f, "")
+	resp := doCreate(t, r, sr, srvPlan("DE", "ubuntu-24.04", "cvx-core-2"))
+	var st serverModel
+	resp.State.Get(context.Background(), &st)
+	plan := st
+	plan.PowerState = types.StringValue("stopped")
+	ur := resource.UpdateResponse{State: resp.State}
+	r.Update(context.Background(), resource.UpdateRequest{Plan: planForServer(t, sr, plan), State: resp.State}, &ur)
+	if ur.Diagnostics.HasError() || len(f.actions) != 1 || f.actions[0] != "stop" {
+		t.Fatalf("a busy power action must be retried: %v actions=%v", ur.Diagnostics, f.actions)
+	}
+	dr := resource.DeleteResponse{}
+	r.Delete(context.Background(), resource.DeleteRequest{State: ur.State}, &dr)
+	if dr.Diagnostics.HasError() || len(f.deleted) != 1 {
+		t.Fatalf("a busy delete must be retried: %v deleted=%v", dr.Diagnostics, f.deleted)
 	}
 }
