@@ -35,8 +35,8 @@ func (d *sshKeyDS) Schema(_ context.Context, _ datasource.SchemaRequest, resp *d
 		Description: "Finds one SSH key of your account by `id` or by `name` (exactly one of them). Needs the `read` right.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{Optional: true, Computed: true, Description: "Key id.",
-				Validators: []validator.String{stringvalidator.ExactlyOneOf(path.MatchRoot("name"))}},
-			"name":        schema.StringAttribute{Optional: true, Computed: true, Description: "Key name (must be unique in your account for this lookup)."},
+				Validators: []validator.String{stringvalidator.LengthAtLeast(1), stringvalidator.ExactlyOneOf(path.MatchRoot("name"))}},
+			"name":        schema.StringAttribute{Optional: true, Computed: true, Description: "Key name (must be unique in your account for this lookup).", Validators: []validator.String{stringvalidator.LengthAtLeast(1)}},
 			"type":        schema.StringAttribute{Computed: true},
 			"fingerprint": schema.StringAttribute{Computed: true},
 			"created_at":  schema.StringAttribute{Computed: true},

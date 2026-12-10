@@ -10,7 +10,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/getcloudvix/terraform-provider-cloudvix/internal/client"
 )
@@ -39,7 +41,7 @@ func (r *sshKeyResource) Metadata(_ context.Context, req resource.MetadataReques
 
 func (r *sshKeyResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "A public SSH key of your Cloudvix account. Use its `id` as `ssh_key_id` when ordering a server. Needs an API key with the `ssh_keys:write` right (and `read`). Changing the name or the key replaces the resource. Removing a key does not remove it from servers that already have it.",
+		Description: "A public SSH key of your Cloudvix account. Use its `id` as `ssh_key_id` when ordering a server. Needs an API key with the `ssh_keys:write` right (and `read`). Changing the name or the key replaces the resource. Removing a key does not remove it from servers that already have it. If a key with the same name and content is already in your account, it is adopted, and destroying this resource then removes it (a key a server is still being created with is refused).",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{Computed: true, Description: "Key id.",
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
@@ -47,6 +49,7 @@ func (r *sshKeyResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}},
 			"public_key": schema.StringAttribute{Required: true,
 				Description:   "The public key line, e.g. `file(\"~/.ssh/id_ed25519.pub\")`. A private key is refused before anything is sent. After `terraform import` it is filled from your configuration on the next apply.",
+				Validators:    []validator.String{publicKeyValidator{}},
 				PlanModifiers: []planmodifier.String{replaceWhenKeyChanges{}}},
 			"type":        schema.StringAttribute{Computed: true, Description: "Key type, e.g. `ssh-ed25519`.", PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
 			"fingerprint": schema.StringAttribute{Computed: true, Description: "SHA-256 fingerprint, as `ssh-keygen -lf` shows it.", PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
@@ -76,15 +79,45 @@ func (replaceWhenKeyChanges) PlanModifyString(_ context.Context, req planmodifie
 
 func normalizeKey(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// checkPublicKey refuses obvious mistakes before anything is sent.
+var keyPrefixes = []string{"ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-nistp256 ", "ecdsa-sha2-nistp384 ", "ecdsa-sha2-nistp521 ", "sk-ssh-ed25519@openssh.com ", "sk-ecdsa-sha2-nistp256@openssh.com "}
+
+// checkPublicKey refuses obvious mistakes before anything is sent (and, as a validator, before `plan`
+// prints the value). It never repeats the value in its message.
 func checkPublicKey(k string) string {
-	if strings.Contains(k, "PRIVATE KEY") {
-		return "this looks like a PRIVATE key. Never put a private key in Terraform; use the matching .pub file."
-	}
-	if strings.TrimSpace(k) == "" {
+	t := strings.TrimSpace(k)
+	if t == "" {
 		return "the public key is empty."
 	}
-	return ""
+	for _, pre := range keyPrefixes {
+		if strings.HasPrefix(t, pre) && !strings.ContainsAny(t, "\r\n") {
+			return ""
+		}
+	}
+	return "this is not a single public key line (ssh-ed25519, ssh-rsa, ecdsa-sha2-...). If it is a private key, never put it in Terraform: use the matching .pub file."
+}
+
+type publicKeyValidator struct{}
+
+func (publicKeyValidator) Description(context.Context) string { return "Must be one public key line." }
+func (v publicKeyValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+func (publicKeyValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	if msg := checkPublicKey(req.ConfigValue.ValueString()); msg != "" {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid public key", msg)
+	}
+}
+
+// fingerprintOf is the SHA-256 fingerprint of a public key line, as ssh-keygen -lf shows it.
+func fingerprintOf(line string) (string, error) {
+	pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+	if err != nil {
+		return "", err
+	}
+	return ssh.FingerprintSHA256(pk), nil
 }
 
 func (r *sshKeyResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -139,6 +172,10 @@ func (r *sshKeyResource) Read(ctx context.Context, req resource.ReadRequest, res
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	if r.client == nil {
+		resp.Diagnostics.AddError("Provider is not configured", "Set api_key and api_url from known values or the environment.")
+		return
+	}
 	key, err := r.client.GetSSHKey(ctx, state.ID.ValueString())
 	if err != nil {
 		if client.IsNotFound(err) {
@@ -167,6 +204,16 @@ func (r *sshKeyResource) Update(ctx context.Context, req resource.UpdateRequest,
 		resp.Diagnostics.AddAttributeError(path.Root("public_key"), "Invalid public key", msg)
 		return
 	}
+	fp, err := fingerprintOf(strings.TrimSpace(plan.PublicKey.ValueString()))
+	if err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("public_key"), "Invalid public key", "the public key could not be read.")
+		return
+	}
+	if fp != state.Fingerprint.ValueString() {
+		resp.Diagnostics.AddAttributeError(path.Root("public_key"), "Public key does not match the imported key",
+			fmt.Sprintf("The configured key has fingerprint %s, but the key in your account (id %s) has %s. Use the matching .pub file, or import the right key id.", fp, state.ID.ValueString(), state.Fingerprint.ValueString()))
+		return
+	}
 	state.PublicKey = plan.PublicKey
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
@@ -175,6 +222,10 @@ func (r *sshKeyResource) Delete(ctx context.Context, req resource.DeleteRequest,
 	var state sshKeyModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	if r.client == nil {
+		resp.Diagnostics.AddError("Provider is not configured", "Set api_key and api_url from known values or the environment.")
 		return
 	}
 	if err := r.client.DeleteSSHKey(ctx, state.ID.ValueString()); err != nil {

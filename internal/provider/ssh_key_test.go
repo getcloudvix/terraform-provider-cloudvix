@@ -2,17 +2,22 @@ package provider
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/getcloudvix/terraform-provider-cloudvix/internal/client"
 )
@@ -136,8 +141,13 @@ func TestSSHKeyRefusesPrivateKey(t *testing.T) {
 	if !resp.Diagnostics.HasError() || f.creates != 0 {
 		t.Fatal("a private key must be refused before any request")
 	}
-	if strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "abc") {
-		t.Fatal("the key text must not be echoed")
+	for _, e := range resp.Diagnostics.Errors() {
+		if strings.Contains(e.Detail()+e.Summary(), "OPENSSH") || strings.Contains(e.Detail(), "abc") {
+			t.Fatal("the key text must not be echoed")
+		}
+	}
+	if !resp.State.Raw.IsNull() {
+		t.Fatal("nothing must be stored")
 	}
 }
 
@@ -205,5 +215,126 @@ func TestReplaceWhenKeyChanges(t *testing.T) {
 	}
 	if !run(types.StringValue(pub), types.StringValue("ssh-ed25519 OTHER x"), false) {
 		t.Error("a different key must replace")
+	}
+}
+
+func TestPublicKeyValidator(t *testing.T) {
+	bad := []string{"", "  ", "-----BEGIN OPENSSH PRIVATE KEY-----\nabc", "PuTTY-User-Key-File-3: ssh-ed25519", "-----begin rsa private key-----", pub + "\nssh-rsa AAAA more", "not a key"}
+	for _, k := range bad {
+		var resp validator.StringResponse
+		publicKeyValidator{}.ValidateString(context.Background(), validator.StringRequest{ConfigValue: types.StringValue(k)}, &resp)
+		if !resp.Diagnostics.HasError() {
+			t.Errorf("%q must be refused at validate time", k)
+		}
+		for _, e := range resp.Diagnostics.Errors() {
+			if strings.Contains(e.Detail(), "abc") {
+				t.Error("value echoed")
+			}
+		}
+	}
+	for _, k := range []string{pub, pub + "\n", "ssh-rsa AAAAB3 me@host"} {
+		var resp validator.StringResponse
+		publicKeyValidator{}.ValidateString(context.Background(), validator.StringRequest{ConfigValue: types.StringValue(k)}, &resp)
+		if resp.Diagnostics.HasError() {
+			t.Errorf("%q must be accepted", k)
+		}
+	}
+	var unknown validator.StringResponse
+	publicKeyValidator{}.ValidateString(context.Background(), validator.StringRequest{ConfigValue: types.StringUnknown()}, &unknown)
+	if unknown.Diagnostics.HasError() {
+		t.Error("unknown values are validated later")
+	}
+}
+
+func realKey(t *testing.T) (line, fp string) {
+	pubKey, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk, err := ssh.NewPublicKey(pubKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sk))), ssh.FingerprintSHA256(sk)
+}
+
+func TestSSHKeyUpdateAfterImportChecksFingerprint(t *testing.T) {
+	f := &fakeAPI{keys: map[string]client.SSHKey{}}
+	r, sr := newResource(t, f)
+	lineA, fpA := realKey(t)
+	lineB, _ := realKey(t)
+	// state as after import: id, name, type, fingerprint, created_at; no public_key
+	st := emptyState(sr)
+	st.Set(context.Background(), &sshKeyModel{ID: types.StringValue("id1"), Name: types.StringValue("laptop"), PublicKey: types.StringNull(),
+		Type: types.StringValue("ssh-ed25519"), Fingerprint: types.StringValue(fpA), CreatedAt: types.StringValue("2026-12-10T10:00:00Z")})
+	mk := func(line string) tfsdk.Plan {
+		return planFor(t, sr, sshKeyModel{ID: types.StringValue("id1"), Name: types.StringValue("laptop"), PublicKey: types.StringValue(line),
+			Type: types.StringValue("ssh-ed25519"), Fingerprint: types.StringValue(fpA), CreatedAt: types.StringValue("2026-12-10T10:00:00Z")})
+	}
+	bad := resource.UpdateResponse{State: st}
+	r.Update(context.Background(), resource.UpdateRequest{Plan: mk(lineB), State: st}, &bad)
+	if !bad.Diagnostics.HasError() {
+		t.Fatal("a different key than the imported one must be an error")
+	}
+	good := resource.UpdateResponse{State: st}
+	r.Update(context.Background(), resource.UpdateRequest{Plan: mk(lineA + "\n"), State: st}, &good)
+	if good.Diagnostics.HasError() {
+		t.Fatal(good.Diagnostics)
+	}
+	var out sshKeyModel
+	good.State.Get(context.Background(), &out)
+	if out.PublicKey.ValueString() != lineA+"\n" {
+		t.Fatal("configured key must be recorded")
+	}
+}
+
+func TestSSHKeyDeleteMissingKeyIsFine(t *testing.T) {
+	f := &fakeAPI{keys: map[string]client.SSHKey{}}
+	r, sr := newResource(t, f)
+	resp := create(t, r, sr, "laptop", pub)
+	f.keys = map[string]client.SSHKey{}
+	dr := resource.DeleteResponse{}
+	r.Delete(context.Background(), resource.DeleteRequest{State: resp.State}, &dr)
+	if dr.Diagnostics.HasError() {
+		t.Fatal(dr.Diagnostics)
+	}
+}
+
+func TestSSHKeyDataSourceLookups(t *testing.T) {
+	f := &fakeAPI{keys: map[string]client.SSHKey{
+		"a": {ID: "a", Name: "one", Type: "ssh-ed25519", Fingerprint: "fa", CreatedAt: "t"},
+		"b": {ID: "b", Name: "dup", Type: "ssh-ed25519", Fingerprint: "fb", CreatedAt: "t"},
+		"c": {ID: "c", Name: "dup", Type: "ssh-ed25519", Fingerprint: "fc", CreatedAt: "t"},
+	}}
+	srv := httptest.NewServer(f.handler(t))
+	defer srv.Close()
+	c, _ := client.New(srv.URL, "k", "t")
+	d := &sshKeyDS{client: c}
+	var sr datasource.SchemaResponse
+	d.Schema(context.Background(), datasource.SchemaRequest{}, &sr)
+	read := func(id, name types.String) datasource.ReadResponse {
+		cfg := tfsdk.Config{Schema: sr.Schema, Raw: tftypes.NewValue(sr.Schema.Type().TerraformType(context.Background()), nil)}
+		st := tfsdk.State{Schema: sr.Schema, Raw: tftypes.NewValue(sr.Schema.Type().TerraformType(context.Background()), nil)}
+		tmp := tfsdk.State{Schema: sr.Schema, Raw: cfg.Raw}
+		tmp.Set(context.Background(), &sshKeyDSModel{ID: id, Name: name, Type: types.StringNull(), Fingerprint: types.StringNull(), CreatedAt: types.StringNull()})
+		cfg.Raw = tmp.Raw
+		resp := datasource.ReadResponse{State: st}
+		d.Read(context.Background(), datasource.ReadRequest{Config: cfg}, &resp)
+		return resp
+	}
+	if r := read(types.StringNull(), types.StringValue("one")); r.Diagnostics.HasError() {
+		t.Fatal("by name:", r.Diagnostics)
+	}
+	if r := read(types.StringValue("a"), types.StringNull()); r.Diagnostics.HasError() {
+		t.Fatal("by id:", r.Diagnostics)
+	}
+	if r := read(types.StringNull(), types.StringValue("none")); !r.Diagnostics.HasError() {
+		t.Fatal("no match must be an error")
+	}
+	if r := read(types.StringNull(), types.StringValue("dup")); !r.Diagnostics.HasError() || !strings.Contains(r.Diagnostics.Errors()[0].Summary(), "More than one") {
+		t.Fatal("two matches must be an error")
+	}
+	if r := read(types.StringValue("zzz"), types.StringNull()); !r.Diagnostics.HasError() {
+		t.Fatal("unknown id must be an error")
 	}
 }
