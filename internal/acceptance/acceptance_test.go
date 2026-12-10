@@ -102,11 +102,33 @@ data "cloudvix_ssh_key" "t" {
 	})
 }
 
-// One server (cheapest plan, hourly), one snapshot, power off and on, import; everything is destroyed at the end.
-func TestAccServerAndSnapshot(t *testing.T) {
+// One server (cheapest plan, hourly): create, power off and on, import; everything is destroyed at the end.
+// A snapshot is added only with CLOUDVIX_ACC_SNAPSHOT=1: on DEV a snapshot can take longer than 30 minutes, which
+// made the whole run hang (first run, 10 Dec 2026), so it is opt-in and has its own long timeout.
+func TestAccServer(t *testing.T) {
+	runServerTest(t, false)
+}
+
+func TestAccServerWithSnapshot(t *testing.T) {
+	if getenv("CLOUDVIX_ACC_SNAPSHOT") != "1" {
+		t.Skip("set CLOUDVIX_ACC_SNAPSHOT=1 to run the (slow) snapshot test")
+	}
+	runServerTest(t, true)
+}
+
+func runServerTest(t *testing.T, withSnapshot bool) {
 	key := randName("tf-acc-key-")
 	srv := randName("tf-acc-srv-")
 	pubKey := newPublicKey(t)
+	snap := ""
+	if withSnapshot {
+		snap = `resource "cloudvix_snapshot" "t" {
+  server_id              = cloudvix_server.t.id
+  name                   = "tf-acc-snap"
+  create_timeout_minutes = 90
+}
+`
+	}
 	cfg := func(power string) string {
 		return fmt.Sprintf(`
 provider "cloudvix" {
@@ -124,11 +146,7 @@ resource "cloudvix_server" "t" {
   ssh_key_id  = cloudvix_ssh_key.t.id
   power_state = %q
 }
-resource "cloudvix_snapshot" "t" {
-  server_id = cloudvix_server.t.id
-  name      = "tf-acc-snap"
-}
-`, key, pubKey, srv, envOr("CLOUDVIX_ACC_LOCATION", "DE"), envOr("CLOUDVIX_ACC_IMAGE", "ubuntu-24.04"), envOr("CLOUDVIX_ACC_PLAN", "cvx-core-2"), power)
+%s`, key, pubKey, srv, envOr("CLOUDVIX_ACC_LOCATION", "DE"), envOr("CLOUDVIX_ACC_IMAGE", "ubuntu-24.04"), envOr("CLOUDVIX_ACC_PLAN", "cvx-core-2"), power, snap)
 	}
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { preCheck(t) },
@@ -140,7 +158,6 @@ resource "cloudvix_snapshot" "t" {
 					resource.TestCheckResourceAttr("cloudvix_server.t", "name", srv),
 					resource.TestCheckResourceAttr("cloudvix_server.t", "power_state", "running"),
 					resource.TestCheckResourceAttrSet("cloudvix_server.t", "ipv4"),
-					resource.TestCheckResourceAttrSet("cloudvix_snapshot.t", "id"),
 				),
 			},
 			{Config: cfg("stopped"), Check: resource.TestCheckResourceAttr("cloudvix_server.t", "power_state", "stopped")},
