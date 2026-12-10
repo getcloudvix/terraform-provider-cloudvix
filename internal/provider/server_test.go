@@ -28,6 +28,14 @@ type fakeCloud struct {
 	confirmed []string
 	actions   []string
 	estimate  string
+
+	getErrors     int    // answer this many GETs of a server with 429
+	getFailAll    bool   // every GET of a server answers 500 once failGetAfter is set
+	postPrice     string // hourly price in the order answer
+	deleteInvalid int    // answer this many DELETEs with 409 invalid_state
+	deleteFails   bool   // DELETE answers 500 always
+	getCount      int
+	deleteCalls   int
 }
 
 const catalogJSON = `{"locations":[{"code":"DE","country":"Germany","city":"Frankfurt","provisioning":{"typical_minutes":3,"slow_after_minutes":15,"measured":true}}],"images":[{"slug":"ubuntu-24.04","family":"ubuntu","version":"24.04","locations":["DE"]}],"plans":[{"code":"cvx-core-2","plan_name":"Core 2","plan_line":null,"family":"core","cpu":null,"vcpu":2,"ram_gb":4,"disk_gb":40,"disk_type":"nvme","traffic_tb":2,"port_mbps":1000,"prices":{"currency":"EUR","hourly":"0.01","daily":"0.2","monthly":"5","yearly":"50"},"availability":{"DE":"available"}}],"api_billing":["hourly","daily"]}`
@@ -70,10 +78,24 @@ func (f *fakeCloud) handler(t *testing.T) http.Handler {
 			kid := b.SSHKeyID
 			s := &client.Server{ID: "22222222-2222-4222-8222-222222222222", Name: name, Status: "pending", Location: b.Location, Image: b.Image, Plan: b.Plan, Billing: b.Billing, Access: "ssh_key", SSHKeyID: &kid, CreatedAt: "2026-12-10T10:00:00Z"}
 			s.Price.Hourly, s.Price.Daily = "0.01", "0.2"
+			if f.postPrice != "" {
+				s.Price.Hourly = f.postPrice
+			}
 			f.servers[s.ID] = s
 			byKey[key] = s
 			write(201, s)
 		case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/servers/"):
+			f.getCount++
+			if f.getErrors > 0 {
+				f.getErrors--
+				w.Header().Set("Retry-After", "0")
+				write(429, map[string]any{"error": map[string]string{"code": "rate_limited", "message": "slow"}})
+				return
+			}
+			if f.getFailAll {
+				write(500, map[string]any{"error": map[string]string{"code": "internal_error", "message": "boom"}})
+				return
+			}
 			s, ok := f.servers[strings.TrimPrefix(r.URL.Path, "/servers/")]
 			if !ok {
 				write(404, map[string]any{"error": map[string]string{"code": "not_found", "message": "No such server."}})
@@ -107,6 +129,16 @@ func (f *fakeCloud) handler(t *testing.T) http.Handler {
 			var b map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&b)
 			id := strings.TrimPrefix(r.URL.Path, "/servers/")
+			f.deleteCalls++
+			if f.deleteFails {
+				write(500, map[string]any{"error": map[string]string{"code": "internal_error", "message": "boom"}})
+				return
+			}
+			if f.deleteInvalid > 0 {
+				f.deleteInvalid--
+				write(409, map[string]any{"error": map[string]string{"code": "invalid_state", "message": "still being created"}})
+				return
+			}
 			f.confirmed = append(f.confirmed, b["confirm"])
 			f.deleted = append(f.deleted, id)
 			delete(f.servers, id)
@@ -117,6 +149,8 @@ func (f *fakeCloud) handler(t *testing.T) http.Handler {
 		}
 	})
 }
+
+func init() { client.RetryBackoffBase = time.Millisecond }
 
 func newServerResource(t *testing.T, f *fakeCloud, maxPrice string) (*serverResource, resource.SchemaResponse) {
 	pollWaitSeconds, pollPause = 0, time.Millisecond
@@ -228,10 +262,10 @@ func TestServerTimeoutKeepsServerInStateTainted(t *testing.T) {
 	for i := 0; i < 3000; i++ {
 		f.statuses = append(f.statuses, "provisioning")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
+	timeoutUnit = 50 * time.Millisecond
+	defer func() { timeoutUnit = time.Minute }()
 	resp := resource.CreateResponse{State: tfsdkEmptyState(sr)}
-	r.Create(ctx, resource.CreateRequest{Plan: planForServer(t, sr, m)}, &resp)
+	r.Create(context.Background(), resource.CreateRequest{Plan: planForServer(t, sr, m)}, &resp)
 	if !resp.Diagnostics.HasError() {
 		t.Fatal("expected an error while the server never becomes ready")
 	}
@@ -293,5 +327,104 @@ func TestServerSchemaAndUserDataSensitive(t *testing.T) {
 	}
 	if _, ok := sr.Schema.Attributes["root_password"]; ok {
 		t.Fatal("no password attribute in v0.1")
+	}
+}
+
+func TestServerTemporaryWaitErrorsDoNotTaint(t *testing.T) {
+	f := &fakeCloud{servers: map[string]*client.Server{}, statuses: []string{"running"}, getErrors: 2}
+	r, sr := newServerResource(t, f, "")
+	resp := doCreate(t, r, sr, srvPlan("DE", "ubuntu-24.04", "cvx-core-2"))
+	if resp.Diagnostics.HasError() {
+		t.Fatal("rate limits while waiting must be ridden out:", resp.Diagnostics)
+	}
+	// all polls fail: a warning, the server stays in state, no error (so not tainted)
+	g := &fakeCloud{servers: map[string]*client.Server{}, getFailAll: true}
+	r2, sr2 := newServerResource(t, g, "")
+	resp2 := doCreate(t, r2, sr2, srvPlan("DE", "ubuntu-24.04", "cvx-core-2"))
+	if resp2.Diagnostics.HasError() || resp2.State.Raw.IsNull() {
+		t.Fatalf("a wait failure must keep the server in state without an error: %v", resp2.Diagnostics)
+	}
+	if len(resp2.Diagnostics.Warnings()) == 0 {
+		t.Fatal("expected a warning")
+	}
+}
+
+func TestServerPollingIsPaced(t *testing.T) {
+	f := &fakeCloud{servers: map[string]*client.Server{}}
+	for i := 0; i < 1000; i++ {
+		f.statuses = append(f.statuses, "provisioning")
+	}
+	r, sr := newServerResource(t, f, "")
+	pollPause = 20 * time.Millisecond
+	timeoutUnit = 300 * time.Millisecond
+	defer func() { pollPause, timeoutUnit = time.Millisecond, time.Minute }()
+	doCreate(t, r, sr, srvPlan("DE", "ubuntu-24.04", "cvx-core-2"))
+	f.mu.Lock()
+	n := f.getCount
+	f.mu.Unlock()
+	if n > 25 {
+		t.Fatalf("polling must be paced: %d GETs in 300 ms", n)
+	}
+}
+
+func TestServerOrderErrorHintAndPostOrderPriceCheck(t *testing.T) {
+	f := &fakeCloud{servers: map[string]*client.Server{}, flaky: 10}
+	r, sr := newServerResource(t, f, "")
+	resp := doCreate(t, r, sr, srvPlan("DE", "ubuntu-24.04", "cvx-core-2"))
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "Check your servers list") {
+		t.Fatalf("an uncertain order must tell the user to check: %v", resp.Diagnostics)
+	}
+	g := &fakeCloud{servers: map[string]*client.Server{}, postPrice: "0.09", statuses: []string{"running"}}
+	r2, sr2 := newServerResource(t, g, "0.05")
+	resp2 := doCreate(t, r2, sr2, srvPlan("DE", "ubuntu-24.04", "cvx-core-2"))
+	if !resp2.Diagnostics.HasError() || len(g.deleted) != 1 || !resp2.State.Raw.IsNull() {
+		t.Fatalf("a dearer order must be undone: %v deleted=%v", resp2.Diagnostics, g.deleted)
+	}
+}
+
+func TestServerFailedCleanupErrorIsReported(t *testing.T) {
+	f := &fakeCloud{servers: map[string]*client.Server{}, statuses: []string{"failed"}, deleteFails: true}
+	r, sr := newServerResource(t, f, "")
+	resp := doCreate(t, r, sr, srvPlan("DE", "ubuntu-24.04", "cvx-core-2"))
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "delete it manually") {
+		t.Fatalf("got %v", resp.Diagnostics)
+	}
+}
+
+func TestServerDeleteWaitsWhileBeingCreatedWithoutHammering(t *testing.T) {
+	f := &fakeCloud{servers: map[string]*client.Server{}, statuses: []string{"running"}}
+	r, sr := newServerResource(t, f, "")
+	resp := doCreate(t, r, sr, srvPlan("DE", "ubuntu-24.04", "cvx-core-2"))
+	f.deleteInvalid = 3
+	pollPause = 10 * time.Millisecond
+	defer func() { pollPause = time.Millisecond }()
+	dr := resource.DeleteResponse{}
+	r.Delete(context.Background(), resource.DeleteRequest{State: resp.State}, &dr)
+	if dr.Diagnostics.HasError() || f.deleteCalls != 4 {
+		t.Fatalf("expected 4 delete calls and success: calls=%d %v", f.deleteCalls, dr.Diagnostics)
+	}
+	// a server that never leaves "being created" ends with an error after the timeout, not a tight loop
+	g := &fakeCloud{servers: map[string]*client.Server{}, statuses: []string{"running"}, deleteInvalid: 1 << 30}
+	r2, sr2 := newServerResource(t, g, "")
+	resp2 := doCreate(t, r2, sr2, srvPlan("DE", "ubuntu-24.04", "cvx-core-2"))
+	deleteTimeout = 100 * time.Millisecond
+	pollPause = 10 * time.Millisecond
+	defer func() { deleteTimeout = 5 * time.Minute }()
+	dr2 := resource.DeleteResponse{}
+	r2.Delete(context.Background(), resource.DeleteRequest{State: resp2.State}, &dr2)
+	if !dr2.Diagnostics.HasError() || g.deleteCalls > 15 {
+		t.Fatalf("must give up with an error, calls=%d %v", g.deleteCalls, dr2.Diagnostics)
+	}
+}
+
+func TestServerStopFailureAfterCreateKeepsServer(t *testing.T) {
+	f := &fakeCloud{servers: map[string]*client.Server{}, statuses: []string{"running"}}
+	r, sr := newServerResource(t, f, "")
+	m := srvPlan("DE", "ubuntu-24.04", "cvx-core-2")
+	m.PowerState = types.StringValue("stopped")
+	f.statuses = []string{"running"}
+	resp := doCreate(t, r, sr, m)
+	if resp.Diagnostics.HasError() || resp.State.Raw.IsNull() {
+		t.Fatal(resp.Diagnostics)
 	}
 }

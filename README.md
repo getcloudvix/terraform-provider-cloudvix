@@ -69,4 +69,8 @@ Good to know:
 - **Safe retries.** Every order and delete carries an `Idempotency-Key`; a retry after a timeout cannot order twice.
 - **Waiting.** Create waits for `running` (`create_timeout_minutes`, default 10). On timeout the server stays in state as tainted. A server that fails to be created is cleaned up (nothing was charged).
 - **Delete** sends the server's exact name as the API requires.
+- **`max_hourly_price`** is checked against the price estimate before ordering and against the price of the created server; for `daily` servers it is compared with the hourly price. `max_hourly_price = ""` switches the limit off, also over the environment variable.
+- **Interrupted apply.** If an order may have reached Cloudvix but the answer was lost, the error says so: check your servers list before applying again, or you could pay for two.
+- **Import** works by server id. A server that has no SSH key (ordered with a password elsewhere) will be planned for replacement because `ssh_key_id` is required here.
+- Changing or removing `user_data` replaces the server, since it only runs at first boot.
 - `user_data` is sensitive, runs as root at first boot and is kept in state: keep your state private.

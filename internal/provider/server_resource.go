@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -39,6 +40,7 @@ var (
 	pollWaitSeconds = 20
 	pollPause       = time.Second
 	deleteTimeout   = 5 * time.Minute
+	timeoutUnit     = time.Minute
 )
 
 type serverModel struct {
@@ -90,7 +92,7 @@ func (r *serverResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Validators:  []validator.String{stringvalidator.OneOf("hourly", "daily")}},
 			"ssh_key_id": schema.StringAttribute{Required: true, PlanModifiers: replace, Description: "Id of a `cloudvix_ssh_key`. Servers ordered with a key accept only that key over SSH."},
 			"user_data": schema.StringAttribute{Optional: true, Sensitive: true, PlanModifiers: []planmodifier.String{replaceUnlessStateNull{}},
-				Description: "Optional cloud-init user data (up to 12 KiB). It runs as root once at first boot, needs the key right `servers:user_data`, is stored in state (keep your state private) and cannot be read back from the API: after `terraform import` the configured value is just recorded.",
+				Description: "Optional cloud-init user data (up to 12 KiB). Changing or removing it replaces the server (it only runs at first boot). It runs as root once at first boot, needs the key right `servers:user_data`, is stored in state (keep your state private) and cannot be read back from the API: after `terraform import` the configured value is just recorded.",
 				Validators:  []validator.String{stringvalidator.LengthAtMost(12288)}},
 			"power_state": schema.StringAttribute{Optional: true, Computed: true,
 				Description: "`running` or `stopped`. Changing it starts or stops the server in place. A stopped server is still billed.",
@@ -152,6 +154,33 @@ func (r *serverResource) notConfigured(d interface{ AddError(string, string) }) 
 	return false
 }
 
+// sleepCtx waits d or until ctx is done.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// transient reports errors worth waiting out while polling (rate limit, server or network trouble).
+func transient(err error) bool {
+	var ae *client.APIError
+	if errors.As(err, &ae) {
+		return ae.Status == 429 || ae.Status >= 500
+	}
+	return err != nil && !errors.Is(err, context.Canceled)
+}
+
+// definitelyNotOrdered reports a clear refusal by the API: no server was created.
+func definitelyNotOrdered(err error) bool {
+	var ae *client.APIError
+	return errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != 408 && ae.Status != 429
+}
+
 // newKey makes a random Idempotency-Key. One key names one attempt: a retry of the same request reuses it.
 func newKey() string {
 	b := make([]byte, 16)
@@ -205,7 +234,23 @@ func (r *serverResource) Create(ctx context.Context, req resource.CreateRequest,
 	}
 	srv, err := r.client.CreateServer(ctx, body, newKey())
 	if err != nil {
-		resp.Diagnostics.AddError("Could not order the server", err.Error())
+		msg := err.Error()
+		if !definitelyNotOrdered(err) {
+			msg += "\n\nThe order may have reached Cloudvix before the connection failed. Check your servers list (console or `GET /v1/servers`) before running apply again, so you are not charged for two servers."
+		}
+		resp.Diagnostics.AddError("Could not order the server", msg)
+		return
+	}
+	// The price actually ordered must also respect max_hourly_price (the estimate was taken a moment earlier).
+	if over, perr := r.client.ExceedsMaxHourlyPrice(srv.Price.Hourly); perr == nil && over {
+		derr := r.client.DeleteServer(ctx, srv.ID, srv.Name, newKey())
+		detail := fmt.Sprintf("The price at order time was %s EUR per hour, above max_hourly_price (%s EUR).", srv.Price.Hourly, r.client.MaxHourlyPrice.FloatString(4))
+		if derr != nil {
+			detail += " The new server could not be removed automatically (" + derr.Error() + "): delete it yourself in the console."
+		} else {
+			detail += " The new server was deleted again."
+		}
+		resp.Diagnostics.AddError("Server is more expensive than max_hourly_price", detail)
 		return
 	}
 	// Save what we have at once: if waiting fails, the server is in state (tainted) and is not lost or ordered twice.
@@ -213,28 +258,40 @@ func (r *serverResource) Create(ctx context.Context, req resource.CreateRequest,
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 
 	// 4. Wait for running.
-	deadline := time.Now().Add(time.Duration(plan.CreateTimeout.ValueInt64()) * time.Minute)
-	srv, err = r.waitForStatus(ctx, srv, deadline, "running", "stopped")
-	if srv != nil {
+	deadline := time.Now().Add(time.Duration(plan.CreateTimeout.ValueInt64()) * timeoutUnit)
+	last, err := r.waitForStatus(ctx, srv, deadline, "running", "stopped")
+	if last != nil {
+		srv = last
 		resp.Diagnostics.Append(resp.State.Set(ctx, serverFromAPI(srv, plan))...)
 	}
 	if err != nil {
-		if srv != nil && srv.Status == "failed" {
+		switch {
+		case srv.Status == "failed":
 			// Never created, nothing was charged: take it off the list and leave no state behind.
-			_ = r.client.DeleteServer(ctx, srv.ID, srv.Name, newKey())
+			detail := err.Error()
+			if derr := r.client.DeleteServer(ctx, srv.ID, srv.Name, newKey()); derr != nil {
+				detail += "\n\nThe failed record could not be removed automatically (" + derr.Error() + "): delete it manually in the console."
+			}
 			resp.State.RemoveResource(ctx)
+			resp.Diagnostics.AddError("The server could not be created", detail)
+		case errors.Is(err, errTimeout):
+			// Marked tainted (state is kept): the next apply replaces it.
+			resp.Diagnostics.AddError("The server did not become ready in time", err.Error())
+		default:
+			// A temporary problem while waiting (rate limit, network): the server exists and is saved, never tainted.
+			resp.Diagnostics.AddWarning("Could not confirm that the server is running",
+				"The server was ordered and is saved in state, but waiting failed: "+err.Error()+"\nRun `terraform apply` or `terraform refresh` again to pick up its status and address.")
 		}
-		resp.Diagnostics.AddError("The server did not become ready", err.Error())
 		return
 	}
 	// 5. Honour power_state when it is set to stopped.
 	if plan.PowerState.ValueString() == "stopped" && srv.Status == "running" {
 		if err := r.power(ctx, srv, "stop", deadline); err != nil {
-			resp.Diagnostics.AddError("Could not stop the server", err.Error())
-			return
+			resp.Diagnostics.AddWarning("Could not stop the server", "The server is running and saved in state; `power_state = \"stopped\"` will be applied on the next apply. "+err.Error())
 		}
-		srv, _ = r.client.GetServer(ctx, srv.ID, 0)
-		resp.Diagnostics.Append(resp.State.Set(ctx, serverFromAPI(srv, plan))...)
+		if cur, gerr := r.client.GetServer(ctx, srv.ID, 0); gerr == nil {
+			resp.Diagnostics.Append(resp.State.Set(ctx, serverFromAPI(cur, plan))...)
+		}
 	}
 }
 
@@ -275,8 +332,13 @@ func checkAgainstCatalog(cat *client.Catalog, loc, img, plan string) string {
 	return ""
 }
 
+var errTimeout = errors.New("timed out")
+
 // waitForStatus polls until the server reaches one of the wanted statuses, fails, or the deadline passes.
+// It always pauses at least pollPause between requests (the API's long poll can be switched off under load),
+// and rides out temporary errors (rate limit, network) with a growing pause. It returns the last known server.
 func (r *serverResource) waitForStatus(ctx context.Context, srv *client.Server, deadline time.Time, want ...string) (*client.Server, error) {
+	failures := 0
 	for {
 		for _, w := range want {
 			if srv.Status == w {
@@ -294,19 +356,37 @@ func (r *serverResource) waitForStatus(ctx context.Context, srv *client.Server, 
 			return srv, fmt.Errorf("the server is being deleted (status %s)", srv.Status)
 		}
 		if time.Now().After(deadline) {
-			return srv, fmt.Errorf("timed out while the server was %q. It stays in state as tainted; the next apply replaces it. Slow orders: raise create_timeout_minutes or write to support.", srv.Status)
+			return srv, fmt.Errorf("%w while the server was %q. It stays in state as tainted; the next apply replaces it. For slow orders raise create_timeout_minutes or write to support", errTimeout, srv.Status)
 		}
-		if err := ctx.Err(); err != nil {
-			return srv, err
-		}
+		started := time.Now()
 		next, err := r.client.GetServer(ctx, srv.ID, pollWaitSeconds)
+		pause := pollPause
 		if err != nil {
-			return srv, err
+			if ctx.Err() != nil {
+				return srv, ctx.Err()
+			}
+			failures++
+			if !transient(err) || failures > 5 {
+				return srv, err
+			}
+			pause = pollPause << uint(failures) // 2x, 4x, ...
+			if pause > 30*time.Second {
+				pause = 30 * time.Second
+			}
+		} else {
+			failures = 0
+			srv = next
+			if elapsed := time.Since(started); elapsed < pollPause {
+				pause = pollPause - elapsed
+			} else {
+				pause = 0
+			}
 		}
-		if next.Status == srv.Status && pollWaitSeconds == 0 {
-			time.Sleep(pollPause)
+		if pause > 0 {
+			if err := sleepCtx(ctx, pause); err != nil {
+				return srv, err
+			}
 		}
-		srv = next
 	}
 }
 
@@ -380,6 +460,9 @@ func (r *serverResource) Read(ctx context.Context, req resource.ReadRequest, res
 		resp.State.RemoveResource(ctx)
 		return
 	}
+	if srv.Status == "failed" {
+		resp.Diagnostics.AddWarning("Server has failed", fmt.Sprintf("Server %s is in status failed. Nothing was charged; replace it with `terraform apply -replace=<address>`.", srv.ID))
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, serverFromAPI(srv, state))...)
 }
 
@@ -398,6 +481,12 @@ func (r *serverResource) Update(ctx context.Context, req resource.UpdateRequest,
 	}
 	want := plan.PowerState.ValueString()
 	deadline := time.Now().Add(10 * time.Minute)
+	if srv.Status == "pending" || srv.Status == "provisioning" {
+		if srv, err = r.waitForStatus(ctx, srv, deadline, "running", "stopped"); err != nil {
+			resp.Diagnostics.AddError("The server is not ready yet", err.Error())
+			return
+		}
+	}
 	switch {
 	case want == "stopped" && srv.Status == "running":
 		err = r.power(ctx, srv, "stop", deadline)
@@ -433,24 +522,31 @@ func (r *serverResource) Delete(ctx context.Context, req resource.DeleteRequest,
 		if err == nil {
 			break
 		}
-		// A server still being created cannot be deleted yet: wait until it is ready or failed, then try again.
-		if ae, ok := err.(*client.APIError); ok && ae.Status == 409 && ae.Code == "invalid_state" && time.Now().Before(deadline) {
-			_, _ = r.client.GetServer(ctx, id, pollWaitSeconds)
-			if pollWaitSeconds == 0 {
-				time.Sleep(pollPause)
+		// A server still being created cannot be deleted yet: wait, then try again (never in a tight loop).
+		var ae *client.APIError
+		if errors.As(err, &ae) && ae.Status == 409 && ae.Code == "invalid_state" {
+			if time.Now().After(deadline) {
+				resp.Diagnostics.AddError("Could not delete the server yet", err.Error()+"\nThe server is still being created. Run apply again in a few minutes.")
+				return
+			}
+			if serr := sleepCtx(ctx, pollPause); serr != nil {
+				resp.Diagnostics.AddError("Delete was interrupted", serr.Error())
+				return
 			}
 			continue
 		}
 		resp.Diagnostics.AddError("Could not delete the server", err.Error())
 		return
 	}
-	// Wait until it is gone (the data centre may still be finishing).
+	// Wait until it is gone (the data centre may still be finishing). Only "not found" or "deleted" count as gone.
 	for time.Now().Before(deadline) {
 		cur, err := r.client.GetServer(ctx, id, 0)
-		if err != nil || cur.Status == "deleted" {
-			return // 404 or deleted
+		if client.IsNotFound(err) || (err == nil && cur.Status == "deleted") {
+			return
 		}
-		time.Sleep(pollPause)
+		if serr := sleepCtx(ctx, pollPause); serr != nil {
+			break
+		}
 	}
 	resp.Diagnostics.AddWarning("The server is still being deleted", "The delete was accepted and billing ends, but the data centre has not confirmed yet. It disappears from your list when it is done.")
 }

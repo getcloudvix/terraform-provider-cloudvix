@@ -225,6 +225,9 @@ func parseError(status int, data []byte) *APIError {
 	return &APIError{Status: status, Code: e.Error.Code, Message: msg}
 }
 
+// RetryBackoffBase is the first backoff when the API gives no Retry-After (tests shorten it).
+var RetryBackoffBase = time.Second
+
 // retryAfter honours Retry-After (seconds, at most 60) and otherwise backs off 1s, 2s, 4s.
 func retryAfter(h string, attempt int) time.Duration {
 	if n, err := strconv.Atoi(strings.TrimSpace(h)); err == nil && n >= 0 {
@@ -233,7 +236,7 @@ func retryAfter(h string, attempt int) time.Duration {
 		}
 		return time.Duration(n) * time.Second
 	}
-	return time.Duration(1<<attempt) * time.Second
+	return time.Duration(1<<attempt) * RetryBackoffBase
 }
 
 func scrub(err error, key string) error {
