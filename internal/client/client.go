@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -28,6 +29,36 @@ type Client struct {
 	apiKey    string
 	userAgent string
 	http      *http.Client
+
+	// MaxHourlyPrice, when set, is the most (euros per hour) one new server may cost; a dearer order is refused.
+	MaxHourlyPrice *big.Rat
+}
+
+// SetMaxHourlyPrice parses a euro amount such as "0.05"; an empty string removes the limit.
+func (c *Client) SetMaxHourlyPrice(s string) error {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		c.MaxHourlyPrice = nil
+		return nil
+	}
+	r, ok := new(big.Rat).SetString(s)
+	if !ok || r.Sign() <= 0 {
+		return errors.New("max_hourly_price must be a positive amount in euros, e.g. \"0.05\"")
+	}
+	c.MaxHourlyPrice = r
+	return nil
+}
+
+// ExceedsMaxHourlyPrice reports whether an hourly price (a string from the API) is above the limit.
+func (c *Client) ExceedsMaxHourlyPrice(price string) (bool, error) {
+	if c.MaxHourlyPrice == nil {
+		return false, nil
+	}
+	p, ok := new(big.Rat).SetString(strings.TrimSpace(price))
+	if !ok {
+		return false, fmt.Errorf("could not read the price %q", price)
+	}
+	return p.Cmp(c.MaxHourlyPrice) > 0, nil
 }
 
 // New builds a client. baseURL must be https (http is allowed only for localhost, for tests).
@@ -110,8 +141,10 @@ func (c *Client) doStatus(ctx context.Context, method, path string, body io.Read
 		}
 		payload = b
 	}
+	// Only reads, and writes that carry an Idempotency-Key (a repeat with the same key does the thing once),
+	// are retried. A write without a key is never repeated.
 	attempts := 1
-	if method == http.MethodGet {
+	if method == http.MethodGet || headers["Idempotency-Key"] != "" {
 		attempts += maxRetries
 	}
 	for i := 0; i < attempts; i++ {
@@ -137,6 +170,14 @@ func (c *Client) doStatus(ctx context.Context, method, path string, body io.Read
 		}
 		resp, err := c.http.Do(req)
 		if err != nil {
+			if i < attempts-1 && ctx.Err() == nil {
+				select {
+				case <-ctx.Done():
+					return 0, ctx.Err()
+				case <-time.After(retryAfter("", i)):
+				}
+				continue
+			}
 			return 0, fmt.Errorf("request to cloudvix failed: %w", scrub(err, c.apiKey))
 		}
 		data, rerr := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))

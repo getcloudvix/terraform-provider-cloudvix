@@ -33,6 +33,7 @@ go test -race ./...
 | Name | Kind | Needs the key right |
 |---|---|---|
 | `cloudvix_ssh_key` | resource (import by id), data source (by id or name) | `ssh_keys:write` (data source: `read`) |
+| `cloudvix_server` | resource (import by id) | `servers:write`, `servers:power`, `servers:delete` (+ `servers:user_data` when `user_data` is set) |
 | `cloudvix_locations`, `cloudvix_images`, `cloudvix_plans` | data sources | `read` |
 
 ```hcl
@@ -43,3 +44,29 @@ resource "cloudvix_ssh_key" "me" {
 ```
 
 A private key is refused before anything is sent. If the same public key is already in your account under another name, apply stops and tells you to import it.
+
+```hcl
+provider "cloudvix" {
+  max_hourly_price = "0.05" # refuse any server dearer than this per hour
+}
+
+resource "cloudvix_server" "web" {
+  name       = "web-1"
+  location   = "DE"
+  image      = "ubuntu-24.04"
+  plan       = "cvx-core-2"
+  ssh_key_id = cloudvix_ssh_key.me.id
+}
+
+output "ip" { value = cloudvix_server.web.ipv4 }
+```
+
+Good to know:
+
+- **Hourly or daily billing only** (paid from your prepaid balance). Monthly and yearly need a card payment, which Terraform cannot make.
+- **SSH key access only.** A root password cannot be read back safely, so it is not offered.
+- **No in-place changes except `power_state`.** The API cannot rename or resize a server, so changing `name`, `location`, `image`, `plan`, `billing` or `ssh_key_id` replaces it; the plan shows that.
+- **Safe retries.** Every order and delete carries an `Idempotency-Key`; a retry after a timeout cannot order twice.
+- **Waiting.** Create waits for `running` (`create_timeout_minutes`, default 10). On timeout the server stays in state as tainted. A server that fails to be created is cleaned up (nothing was charged).
+- **Delete** sends the server's exact name as the API requires.
+- `user_data` is sensitive, runs as root at first boot and is kept in state: keep your state private.
