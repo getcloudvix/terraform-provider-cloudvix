@@ -96,7 +96,8 @@ data "cloudvix_ssh_key" "t" {
 					resource.TestCheckResourceAttrPair("data.cloudvix_ssh_key.t", "fingerprint", "cloudvix_ssh_key.t", "fingerprint"),
 				),
 			},
-			{ResourceName: "cloudvix_ssh_key.t", ImportState: true, ImportStateVerify: true},
+			// The API never returns the key text, only the fingerprint, so public_key stays as configured after an import.
+			{ResourceName: "cloudvix_ssh_key.t", ImportState: true, ImportStateVerify: true, ImportStateVerifyIgnore: []string{"public_key"}},
 		},
 	})
 }

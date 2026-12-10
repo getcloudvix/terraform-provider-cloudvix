@@ -181,6 +181,13 @@ func definitelyNotOrdered(err error) bool {
 	return errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != 408 && ae.Status != 429
 }
 
+// isBusy reports the two "try again shortly" answers of the API for a server that is changing state:
+// 409 invalid_state (still being created) and 409 action_in_progress (a power action or snapshot is still running).
+func isBusy(err error) bool {
+	var ae *client.APIError
+	return errors.As(err, &ae) && ae.Status == 409 && (ae.Code == "invalid_state" || ae.Code == "action_in_progress")
+}
+
 // deleteWithRetry deletes a server, waiting out "still being created" (409 invalid_state) without hammering the API.
 func (r *serverResource) deleteWithRetry(ctx context.Context, id, name string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
@@ -190,12 +197,11 @@ func (r *serverResource) deleteWithRetry(ctx context.Context, id, name string, t
 		if err == nil {
 			return nil
 		}
-		var ae *client.APIError
-		if !(errors.As(err, &ae) && ae.Status == 409 && ae.Code == "invalid_state") {
+		if !isBusy(err) {
 			return err
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("%w (the server is still being created; run apply again in a few minutes)", err)
+			return fmt.Errorf("%w (the server is still busy; run apply again in a few minutes)", err)
 		}
 		if serr := sleepCtx(ctx, pollPause); serr != nil {
 			return serr
@@ -416,8 +422,18 @@ func (r *serverResource) waitForStatus(ctx context.Context, srv *client.Server, 
 }
 
 func (r *serverResource) power(ctx context.Context, srv *client.Server, typ string, deadline time.Time) error {
-	if err := r.client.PowerAction(ctx, srv.ID, typ, newKey()); err != nil {
-		return err
+	// The data centre may still be finishing the last action: wait it out (new key per attempt), never past the deadline.
+	for {
+		err := r.client.PowerAction(ctx, srv.ID, typ, newKey())
+		if err == nil {
+			break
+		}
+		if !isBusy(err) || time.Now().After(deadline) {
+			return err
+		}
+		if serr := sleepCtx(ctx, pollPause); serr != nil {
+			return serr
+		}
 	}
 	want := "stopped"
 	if typ == "start" {
