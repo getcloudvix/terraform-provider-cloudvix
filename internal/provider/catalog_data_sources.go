@@ -27,6 +27,10 @@ func (b *catalogBase) configure(req datasource.ConfigureRequest, resp *datasourc
 }
 
 func (b *catalogBase) catalog(ctx context.Context, resp interface{ AddError(string, string) }) *client.Catalog {
+	if b.client == nil {
+		resp.AddError("Provider is not configured", "The provider settings are not known yet (for example they depend on a resource that is not created). Set api_key and api_url from known values or the environment.")
+		return nil
+	}
 	cat, err := b.client.GetCatalog(ctx)
 	if err != nil {
 		resp.AddError("Could not read the Cloudvix catalog", err.Error())

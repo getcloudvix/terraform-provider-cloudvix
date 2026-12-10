@@ -21,6 +21,36 @@ func TestNewRequiresHTTPSAndKey(t *testing.T) {
 	}
 }
 
+func TestNewRejectsLookalikeAndOddAddresses(t *testing.T) {
+	for _, u := range []string{
+		"http://localhost.evil.com/v1", "http://127.0.0.1.evil.com/v1", "http://localhost@evil.com/v1",
+		"ftp://api.cloudvix.com/v1", "https://u:p@api.cloudvix.com/v1", "https://api.cloudvix.com/v1?x=1", "https:///v1", "api.cloudvix.com",
+	} {
+		if _, err := New(u, "k", "t"); err == nil {
+			t.Errorf("%q must be refused", u)
+		}
+	}
+	for _, u := range []string{"https://api.cloudvix.com/v1", "http://localhost:8080/v1", "http://127.0.0.1:9/v1", "http://[::1]:9/v1"} {
+		if _, err := New(u, "k", "t"); err != nil {
+			t.Errorf("%q must be accepted: %v", u, err)
+		}
+	}
+}
+
+func TestCallerCannotOverrideAuthorization(t *testing.T) {
+	c, _ := New("http://127.0.0.1:1", "k", "t")
+	if err := c.Do(context.Background(), http.MethodGet, "/x", nil, map[string]string{"authorization": "Bearer other"}, nil); err == nil {
+		t.Fatal("overriding Authorization must be refused")
+	}
+}
+
+func TestOversizeRequestBodyIsRefused(t *testing.T) {
+	c, _ := New("http://127.0.0.1:1", "k", "t")
+	if err := c.Do(context.Background(), http.MethodPost, "/x", strings.NewReader(strings.Repeat("a", maxBody+10)), nil, nil); err == nil {
+		t.Fatal("oversize body must be refused")
+	}
+}
+
 func TestGetCatalogSendsKeyAndUserAgent(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer cvx_test" {

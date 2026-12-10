@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -35,7 +36,18 @@ func New(baseURL, apiKey, version string) (*Client, error) {
 		baseURL = DefaultURL
 	}
 	baseURL = strings.TrimRight(baseURL, "/")
-	if !strings.HasPrefix(baseURL, "https://") && !strings.HasPrefix(baseURL, "http://127.0.0.1") && !strings.HasPrefix(baseURL, "http://localhost") {
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("api_url is not a valid address")
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		// Plain http is only for a server on this machine (tests); the host must match exactly.
+		if h := u.Hostname(); h != "localhost" && h != "127.0.0.1" && h != "::1" {
+			return nil, errors.New("api_url must start with https://")
+		}
+	default:
 		return nil, errors.New("api_url must start with https://")
 	}
 	if apiKey == "" {
@@ -78,9 +90,12 @@ func IsNotFound(err error) bool {
 func (c *Client) Do(ctx context.Context, method, path string, body io.Reader, headers map[string]string, out any) error {
 	var payload []byte
 	if body != nil {
-		b, err := io.ReadAll(io.LimitReader(body, maxBody))
+		b, err := io.ReadAll(io.LimitReader(body, maxBody+1))
 		if err != nil {
 			return err
+		}
+		if len(b) > maxBody {
+			return errors.New("request body is too large")
 		}
 		payload = b
 	}
@@ -104,6 +119,9 @@ func (c *Client) Do(ctx context.Context, method, path string, body io.Reader, he
 			req.Header.Set("Content-Type", "application/json")
 		}
 		for k, v := range headers {
+			if strings.EqualFold(k, "Authorization") || strings.EqualFold(k, "User-Agent") || strings.EqualFold(k, "Host") {
+				return errors.New("this header cannot be overridden")
+			}
 			req.Header.Set(k, v)
 		}
 		resp, err := c.http.Do(req)
@@ -147,7 +165,11 @@ func parseError(status int, data []byte) *APIError {
 		} `json:"error"`
 	}
 	_ = json.Unmarshal(data, &e)
-	return &APIError{Status: status, Code: e.Error.Code, Message: e.Error.Message}
+	msg := e.Error.Message
+	if len(msg) > 500 {
+		msg = msg[:500]
+	}
+	return &APIError{Status: status, Code: e.Error.Code, Message: msg}
 }
 
 // retryAfter honours Retry-After (seconds, at most 60) and otherwise backs off 1s, 2s, 4s.
