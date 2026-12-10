@@ -67,16 +67,21 @@ func New(baseURL, apiKey, version string) (*Client, error) {
 
 // APIError is an error answer of the API ({"error":{"code","message"}}).
 type APIError struct {
-	Status  int
-	Code    string
-	Message string
+	Status    int
+	Code      string
+	Message   string
+	RequestID string // lets support find the call; never contains the key
 }
 
 func (e *APIError) Error() string {
 	if e.Code == "" {
 		return fmt.Sprintf("cloudvix API answered HTTP %d", e.Status)
 	}
-	return fmt.Sprintf("cloudvix API: %s (HTTP %d): %s", e.Code, e.Status, e.Message)
+	msg := fmt.Sprintf("cloudvix API: %s (HTTP %d): %s", e.Code, e.Status, e.Message)
+	if e.RequestID != "" {
+		msg += " (request id " + e.RequestID + ")"
+	}
+	return msg
 }
 
 // IsNotFound reports a 404 answer.
@@ -88,14 +93,20 @@ func IsNotFound(err error) bool {
 // Do sends one request and decodes a JSON answer into out (nil for no body).
 // Reads (GET) are retried on 429 and 5xx, honouring Retry-After; writes never are.
 func (c *Client) Do(ctx context.Context, method, path string, body io.Reader, headers map[string]string, out any) error {
+	_, err := c.doStatus(ctx, method, path, body, headers, out)
+	return err
+}
+
+// doStatus is Do that also returns the HTTP status of the successful answer.
+func (c *Client) doStatus(ctx context.Context, method, path string, body io.Reader, headers map[string]string, out any) (int, error) {
 	var payload []byte
 	if body != nil {
 		b, err := io.ReadAll(io.LimitReader(body, maxBody+1))
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if len(b) > maxBody {
-			return errors.New("request body is too large")
+			return 0, errors.New("request body is too large")
 		}
 		payload = b
 	}
@@ -110,7 +121,7 @@ func (c *Client) Do(ctx context.Context, method, path string, body io.Reader, he
 		}
 		req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, rd)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
 		req.Header.Set("Accept", "application/json")
@@ -120,41 +131,42 @@ func (c *Client) Do(ctx context.Context, method, path string, body io.Reader, he
 		}
 		for k, v := range headers {
 			if strings.EqualFold(k, "Authorization") || strings.EqualFold(k, "User-Agent") || strings.EqualFold(k, "Host") {
-				return errors.New("this header cannot be overridden")
+				return 0, errors.New("this header cannot be overridden")
 			}
 			req.Header.Set(k, v)
 		}
 		resp, err := c.http.Do(req)
 		if err != nil {
-			return fmt.Errorf("request to cloudvix failed: %w", scrub(err, c.apiKey))
+			return 0, fmt.Errorf("request to cloudvix failed: %w", scrub(err, c.apiKey))
 		}
 		data, rerr := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 		resp.Body.Close()
 		if rerr != nil {
-			return rerr
+			return 0, rerr
 		}
 		if len(data) > maxBody {
-			return errors.New("cloudvix answered with a body that is too large")
+			return 0, errors.New("cloudvix answered with a body that is too large")
 		}
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			if out == nil || len(data) == 0 {
-				return nil
+				return resp.StatusCode, nil
 			}
-			return json.Unmarshal(data, out)
+			return resp.StatusCode, json.Unmarshal(data, out)
 		}
 		apiErr := parseError(resp.StatusCode, data)
+		apiErr.RequestID = requestID(resp.Header)
 		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
 		if !retryable || i == attempts-1 {
-			return apiErr
+			return 0, apiErr
 		}
 		wait := retryAfter(resp.Header.Get("Retry-After"), i)
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return 0, ctx.Err()
 		case <-time.After(wait):
 		}
 	}
-	return errors.New("unreachable")
+	return 0, errors.New("unreachable")
 }
 
 func parseError(status int, data []byte) *APIError {
@@ -188,4 +200,15 @@ func scrub(err error, key string) error {
 		return errors.New(strings.ReplaceAll(err.Error(), key, "[redacted]"))
 	}
 	return err
+}
+
+func requestID(h http.Header) string {
+	id := h.Get("X-Request-Id")
+	if id == "" {
+		id = h.Get("X-Vercel-Id")
+	}
+	if len(id) > 100 {
+		id = id[:100]
+	}
+	return id
 }
