@@ -36,6 +36,7 @@ type fakeCloud struct {
 	deleteFails   bool   // DELETE answers 500 always
 	getCount      int
 	deleteCalls   int
+	failActions   bool
 }
 
 const catalogJSON = `{"locations":[{"code":"DE","country":"Germany","city":"Frankfurt","provisioning":{"typical_minutes":3,"slow_after_minutes":15,"measured":true}}],"images":[{"slug":"ubuntu-24.04","family":"ubuntu","version":"24.04","locations":["DE"]}],"plans":[{"code":"cvx-core-2","plan_name":"Core 2","plan_line":null,"family":"core","cpu":null,"vcpu":2,"ram_gb":4,"disk_gb":40,"disk_type":"nvme","traffic_tb":2,"port_mbps":1000,"prices":{"currency":"EUR","hourly":"0.01","daily":"0.2","monthly":"5","yearly":"50"},"availability":{"DE":"available"}}],"api_billing":["hourly","daily"]}`
@@ -116,6 +117,10 @@ func (f *fakeCloud) handler(t *testing.T) http.Handler {
 		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/actions"):
 			var b map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&b)
+			if f.failActions {
+				write(500, map[string]any{"error": map[string]string{"code": "internal_error", "message": "boom"}})
+				return
+			}
 			f.actions = append(f.actions, b["type"])
 			for _, s := range f.servers {
 				if b["type"] == "stop" {
@@ -414,6 +419,34 @@ func TestServerDeleteWaitsWhileBeingCreatedWithoutHammering(t *testing.T) {
 	r2.Delete(context.Background(), resource.DeleteRequest{State: resp2.State}, &dr2)
 	if !dr2.Diagnostics.HasError() || g.deleteCalls > 15 {
 		t.Fatalf("must give up with an error, calls=%d %v", g.deleteCalls, dr2.Diagnostics)
+	}
+}
+
+func TestServerCreateStateMatchesPlannedPowerState(t *testing.T) {
+	f := &fakeCloud{servers: map[string]*client.Server{}, statuses: []string{"running"}}
+	r, sr := newServerResource(t, f, "")
+	m := srvPlan("DE", "ubuntu-24.04", "cvx-core-2")
+	m.PowerState = types.StringValue("stopped")
+	f.failActions = true
+	resp := doCreate(t, r, sr, m)
+	var st serverModel
+	resp.State.Get(context.Background(), &st)
+	if st.PowerState.ValueString() != "stopped" || st.ID.IsNull() {
+		t.Fatalf("state must equal the plan for power_state and keep the server: %+v diags=%v", st, resp.Diagnostics)
+	}
+	if resp.Diagnostics.HasError() || len(resp.Diagnostics.Warnings()) == 0 {
+		t.Fatalf("a failed stop is a warning: %v", resp.Diagnostics)
+	}
+}
+
+func TestServerPriceRollbackWaitsForInvalidState(t *testing.T) {
+	f := &fakeCloud{servers: map[string]*client.Server{}, postPrice: "0.09", deleteInvalid: 3}
+	r, sr := newServerResource(t, f, "0.05")
+	pollPause = 5 * time.Millisecond
+	defer func() { pollPause = time.Millisecond }()
+	resp := doCreate(t, r, sr, srvPlan("DE", "ubuntu-24.04", "cvx-core-2"))
+	if !resp.Diagnostics.HasError() || len(f.deleted) != 1 || f.deleteCalls != 4 {
+		t.Fatalf("rollback must retry until the server can be deleted: calls=%d deleted=%v", f.deleteCalls, f.deleted)
 	}
 }
 

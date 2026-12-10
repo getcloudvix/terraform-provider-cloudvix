@@ -181,6 +181,28 @@ func definitelyNotOrdered(err error) bool {
 	return errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != 408 && ae.Status != 429
 }
 
+// deleteWithRetry deletes a server, waiting out "still being created" (409 invalid_state) without hammering the API.
+func (r *serverResource) deleteWithRetry(ctx context.Context, id, name string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		// Network retries inside one call reuse the key; a new attempt after "still being created" gets a new one.
+		err := r.client.DeleteServer(ctx, id, name, newKey())
+		if err == nil {
+			return nil
+		}
+		var ae *client.APIError
+		if !(errors.As(err, &ae) && ae.Status == 409 && ae.Code == "invalid_state") {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%w (the server is still being created; run apply again in a few minutes)", err)
+		}
+		if serr := sleepCtx(ctx, pollPause); serr != nil {
+			return serr
+		}
+	}
+}
+
 // newKey makes a random Idempotency-Key. One key names one attempt: a retry of the same request reuses it.
 func newKey() string {
 	b := make([]byte, 16)
@@ -242,34 +264,37 @@ func (r *serverResource) Create(ctx context.Context, req resource.CreateRequest,
 		return
 	}
 	// The price actually ordered must also respect max_hourly_price (the estimate was taken a moment earlier).
-	if over, perr := r.client.ExceedsMaxHourlyPrice(srv.Price.Hourly); perr == nil && over {
-		derr := r.client.DeleteServer(ctx, srv.ID, srv.Name, newKey())
-		detail := fmt.Sprintf("The price at order time was %s EUR per hour, above max_hourly_price (%s EUR).", srv.Price.Hourly, r.client.MaxHourlyPrice.FloatString(4))
-		if derr != nil {
-			detail += " The new server could not be removed automatically (" + derr.Error() + "): delete it yourself in the console."
-		} else {
-			detail += " The new server was deleted again."
+	// An unreadable price counts as too dear: the limit is a spending guard, so it fails closed.
+	if r.client.MaxHourlyPrice != nil {
+		over, perr := r.client.ExceedsMaxHourlyPrice(srv.Price.Hourly)
+		if perr != nil || over {
+			derr := r.deleteWithRetry(ctx, srv.ID, srv.Name, 2*time.Minute)
+			detail := fmt.Sprintf("The price at order time was %q EUR per hour, above max_hourly_price (%s EUR) or unreadable.", srv.Price.Hourly, r.client.MaxHourlyPrice.FloatString(4))
+			if derr != nil {
+				detail += " The new server could not be removed automatically (" + derr.Error() + "): delete it yourself in the console."
+			} else {
+				detail += " The new server was deleted again."
+			}
+			resp.Diagnostics.AddError("Server is more expensive than max_hourly_price", detail)
+			return
 		}
-		resp.Diagnostics.AddError("Server is more expensive than max_hourly_price", detail)
-		return
 	}
 	// Save what we have at once: if waiting fails, the server is in state (tainted) and is not lost or ordered twice.
-	state := serverFromAPI(srv, plan)
-	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, createState(srv, plan))...)
 
 	// 4. Wait for running.
 	deadline := time.Now().Add(time.Duration(plan.CreateTimeout.ValueInt64()) * timeoutUnit)
 	last, err := r.waitForStatus(ctx, srv, deadline, "running", "stopped")
 	if last != nil {
 		srv = last
-		resp.Diagnostics.Append(resp.State.Set(ctx, serverFromAPI(srv, plan))...)
+		resp.Diagnostics.Append(resp.State.Set(ctx, createState(srv, plan))...)
 	}
 	if err != nil {
 		switch {
 		case srv.Status == "failed":
 			// Never created, nothing was charged: take it off the list and leave no state behind.
 			detail := err.Error()
-			if derr := r.client.DeleteServer(ctx, srv.ID, srv.Name, newKey()); derr != nil {
+			if derr := r.deleteWithRetry(ctx, srv.ID, srv.Name, 2*time.Minute); derr != nil {
 				detail += "\n\nThe failed record could not be removed automatically (" + derr.Error() + "): delete it manually in the console."
 			}
 			resp.State.RemoveResource(ctx)
@@ -290,7 +315,7 @@ func (r *serverResource) Create(ctx context.Context, req resource.CreateRequest,
 			resp.Diagnostics.AddWarning("Could not stop the server", "The server is running and saved in state; `power_state = \"stopped\"` will be applied on the next apply. "+err.Error())
 		}
 		if cur, gerr := r.client.GetServer(ctx, srv.ID, 0); gerr == nil {
-			resp.Diagnostics.Append(resp.State.Set(ctx, serverFromAPI(cur, plan))...)
+			resp.Diagnostics.Append(resp.State.Set(ctx, createState(cur, plan))...)
 		}
 	}
 }
@@ -416,6 +441,17 @@ func powerStateOf(status string, prior types.String) types.String {
 	return prior
 }
 
+// createState is the state saved while creating. A configured power_state is kept as planned even if the
+// server is not there yet (a stop failed or is pending): Terraform rejects a state that differs from the plan
+// and would taint the resource. The next refresh shows the real value and any drift.
+func createState(s *client.Server, plan serverModel) *serverModel {
+	m := serverFromAPI(s, plan)
+	if !plan.PowerState.IsNull() && !plan.PowerState.IsUnknown() {
+		m.PowerState = plan.PowerState
+	}
+	return m
+}
+
 func strOrNull(p *string) types.String {
 	if p == nil || *p == "" {
 		return types.StringNull()
@@ -516,25 +552,7 @@ func (r *serverResource) Delete(ctx context.Context, req resource.DeleteRequest,
 	}
 	id, name := state.ID.ValueString(), state.Name.ValueString()
 	deadline := time.Now().Add(deleteTimeout)
-	for {
-		// Network retries inside one call reuse the key; a new attempt after "still being created" gets a new one.
-		err := r.client.DeleteServer(ctx, id, name, newKey())
-		if err == nil {
-			break
-		}
-		// A server still being created cannot be deleted yet: wait, then try again (never in a tight loop).
-		var ae *client.APIError
-		if errors.As(err, &ae) && ae.Status == 409 && ae.Code == "invalid_state" {
-			if time.Now().After(deadline) {
-				resp.Diagnostics.AddError("Could not delete the server yet", err.Error()+"\nThe server is still being created. Run apply again in a few minutes.")
-				return
-			}
-			if serr := sleepCtx(ctx, pollPause); serr != nil {
-				resp.Diagnostics.AddError("Delete was interrupted", serr.Error())
-				return
-			}
-			continue
-		}
+	if err := r.deleteWithRetry(ctx, id, name, deleteTimeout); err != nil {
 		resp.Diagnostics.AddError("Could not delete the server", err.Error())
 		return
 	}
