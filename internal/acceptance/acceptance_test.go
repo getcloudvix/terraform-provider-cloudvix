@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
@@ -31,6 +32,22 @@ func preCheck(t *testing.T) {
 			t.Fatalf("%s must be set for acceptance tests (they never default to the production API)", v)
 		}
 	}
+	if err := checkTargetURL(getenv("CLOUDVIX_API_URL")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// checkTargetURL only allows a loopback address (the CI dev proxy) or the DEV console; never production.
+func checkTargetURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("CLOUDVIX_API_URL is not a URL")
+	}
+	switch u.Hostname() {
+	case "127.0.0.1", "localhost", "::1", "console-dev.cloudvix.com":
+		return nil
+	}
+	return fmt.Errorf("acceptance tests refuse to run against %q: only loopback or console-dev.cloudvix.com", u.Hostname())
 }
 
 func randName(prefix string) string {
