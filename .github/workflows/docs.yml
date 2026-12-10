@@ -1,0 +1,30 @@
+# Regenerates docs/ with tfplugindocs. On a PR, if docs/ is out of date the job fails and uploads the fresh docs
+# as an artifact ("docs"); commit them with the same content.
+name: docs
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_wrapper: false
+      - run: go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs@v0.22.0 generate --provider-name cloudvix
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: docs
+          path: docs
+      - name: docs are up to date
+        run: |
+          git add -N docs
+          git diff --exit-code docs || { echo "docs/ is out of date: download the 'docs' artifact of this run and commit it"; exit 1; }

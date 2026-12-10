@@ -1,0 +1,35 @@
+---
+page_title: "Provider: Cloudvix"
+description: |-
+  Order and manage Cloudvix virtual servers with Terraform or OpenTofu.
+---
+
+# Cloudvix provider
+
+Order and manage [Cloudvix](https://cloudvix.com) virtual servers (hourly or daily billing, paid from your prepaid balance) with Terraform or OpenTofu.
+
+## Before you start
+
+1. Create an API key in the Cloudvix console (API and MCP). Use a **dedicated key per project** with only the rights the configuration needs, and set a server count and a monthly spend limit on it. The "CI / Terraform" preset fits.
+2. Export it: `export CLOUDVIX_API_KEY=cvx_...`. Prefer the environment variable so the key stays out of your files and state.
+
+| Resource | Key rights |
+|---|---|
+| `cloudvix_ssh_key` | `ssh_keys:write` |
+| `cloudvix_server` | `servers:write`, `servers:power`, `servers:delete` (`servers:user_data` when `user_data` is set) |
+| `cloudvix_snapshot` | `snapshots:write`; destroying also needs `snapshots:delete` and the key permission "Allow snapshot deletes" |
+| data sources | `read` |
+
+## What to know
+
+- **Hourly or daily billing and SSH-key access only.** Monthly and yearly servers need a card payment; a root password cannot be read back safely.
+- **Changes replace the server.** The API cannot rename or resize a server, so only `power_state` changes in place. The plan shows what will be destroyed.
+- **Safe retries.** Orders and deletes carry an `Idempotency-Key`; a retry cannot order twice. If a connection fails mid-order, the error tells you to check your servers list before applying again.
+- **Cost guard.** `max_hourly_price` refuses an order whose hourly price is higher.
+- **State is secret.** `user_data` is stored in state; keep your state private.
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Example
+
+{{ tffile "examples/provider/provider.tf" }}
