@@ -27,3 +27,19 @@ Create a dedicated API key per project in the Cloudvix console (API and MCP) wit
 ```bash
 go test -race ./...
 ```
+
+## Resources and data sources
+
+| Name | Kind | Needs the key right |
+|---|---|---|
+| `cloudvix_ssh_key` | resource (import by id), data source (by id or name) | `ssh_keys:write` (data source: `read`) |
+| `cloudvix_locations`, `cloudvix_images`, `cloudvix_plans` | data sources | `read` |
+
+```hcl
+resource "cloudvix_ssh_key" "me" {
+  name       = "laptop"
+  public_key = file("~/.ssh/id_ed25519.pub")
+}
+```
+
+A private key is refused before anything is sent. If the same public key is already in your account under another name, apply stops and tells you to import it.

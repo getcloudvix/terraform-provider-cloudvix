@@ -8,6 +8,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
@@ -24,6 +25,14 @@ func TestProviderSchemaIsValid(t *testing.T) {
 	}
 	if !sr.Schema.Attributes["api_key"].IsSensitive() {
 		t.Fatal("api_key must be sensitive")
+	}
+	for _, f := range p.Resources(ctx) {
+		r := f()
+		var s resource.SchemaResponse
+		r.Schema(ctx, resource.SchemaRequest{}, &s)
+		if d := s.Schema.ValidateImplementation(ctx); d.HasError() {
+			t.Fatal(d)
+		}
 	}
 	for _, f := range p.DataSources(ctx) {
 		ds := f()
