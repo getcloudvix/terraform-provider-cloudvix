@@ -34,6 +34,7 @@ go test -race ./...
 |---|---|---|
 | `cloudvix_ssh_key` | resource (import by id), data source (by id or name) | `ssh_keys:write` (data source: `read`) |
 | `cloudvix_server` | resource (import by id) | `servers:write`, `servers:power`, `servers:delete` (+ `servers:user_data` when `user_data` is set) |
+| `cloudvix_snapshot` | resource (import `server_id/snapshot_id`) | `snapshots:write`; destroy needs `snapshots:delete` and the key permission "Allow snapshot deletes" |
 | `cloudvix_locations`, `cloudvix_images`, `cloudvix_plans` | data sources | `read` |
 
 ```hcl
@@ -74,3 +75,12 @@ Good to know:
 - **Import** works by server id. A server that has no SSH key (ordered with a password elsewhere) will be planned for replacement because `ssh_key_id` is required here.
 - Changing or removing `user_data` replaces the server, since it only runs at first boot.
 - `user_data` is sensitive, runs as root at first boot and is kept in state: keep your state private.
+
+```hcl
+resource "cloudvix_snapshot" "before_upgrade" {
+  server_id = cloudvix_server.web.id
+  name      = "before-upgrade"
+}
+```
+
+A snapshot cannot be changed: a new name or server replaces it. Restoring a server from a snapshot is done in the console.
