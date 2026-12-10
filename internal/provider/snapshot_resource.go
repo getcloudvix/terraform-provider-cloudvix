@@ -54,8 +54,9 @@ func (r *snapshotResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"Needs the key rights `snapshots:write` for creating and `snapshots:delete` plus the key permission \"Allow snapshot deletes\" for destroying. " +
 			"Snapshots cannot be changed: a new name or server replaces the snapshot. Restoring a server from a snapshot is done in the console. Import with `server_id/snapshot_id`.",
 		Attributes: map[string]schema.Attribute{
-			"id":        schema.StringAttribute{Computed: true, Description: "Snapshot id.", PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
-			"server_id": schema.StringAttribute{Required: true, PlanModifiers: replace, Description: "Id of the server (`cloudvix_server.x.id`). It must be running or stopped."},
+			"id": schema.StringAttribute{Computed: true, Description: "Snapshot id.", PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
+			"server_id": schema.StringAttribute{Required: true, PlanModifiers: replace, Description: "Id of the server (`cloudvix_server.x.id`). It must be running or stopped.",
+				Validators: []validator.String{stringvalidator.RegexMatches(idRE, "must be a server id")}},
 			"name": schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace(), stringplanmodifier.UseStateForUnknown()},
 				Description: "Name of the snapshot (up to 200 characters). Left out: a name is generated.",
 				Validators:  []validator.String{stringvalidator.LengthBetween(1, 200)}},
@@ -174,8 +175,8 @@ func (r *snapshotResource) Create(ctx context.Context, req resource.CreateReques
 	if snap.Status != "available" {
 		detail := fmt.Sprintf("The snapshot ended in status %q. Nothing is charged for snapshots.", snap.Status)
 		if derr := r.deleteSnapshotWithRetry(ctx, serverID, snap.ID, time.Minute); derr != nil {
-			// Keep it in state (tainted) so a later apply can remove it; a leftover would use one of the server's snapshot places.
-			detail += " It could not be removed automatically (" + derr.Error() + "). It stays in state and is replaced on the next apply."
+			// Kept in state for now; a refresh drops a failed snapshot, so the message asks the user to remove it.
+			detail += " It could not be removed automatically (" + derr.Error() + "). Delete it in the console, or fix the key permission and run apply again."
 			if isForbidden(derr) {
 				detail += " " + snapshotDeleteHint
 			}
