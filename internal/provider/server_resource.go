@@ -449,6 +449,9 @@ func createState(s *client.Server, plan serverModel) *serverModel {
 	if !plan.PowerState.IsNull() && !plan.PowerState.IsUnknown() {
 		m.PowerState = plan.PowerState
 	}
+	if m.PowerState.IsUnknown() || m.PowerState.IsNull() {
+		m.PowerState = types.StringValue("running") // a saved state never holds an unknown value
+	}
 	return m
 }
 
