@@ -1,0 +1,9 @@
+name: Feature request
+description: Suggest a resource, argument or data source
+labels: [enhancement]
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: What do you want to do with Terraform or OpenTofu?
+    validations: {required: true}

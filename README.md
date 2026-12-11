@@ -1,14 +1,24 @@
 # terraform-provider-cloudvix
-Terraform provider for Cloudvix VPS
+Terraform and OpenTofu provider for [Cloudvix](https://cloudvix.com) virtual servers (EU locations, hourly or daily billing from a prepaid balance).
 
-Works with Terraform and OpenTofu. **Status: early development, not released yet.**
+**Version 0.1.0.** Registry: [registry.terraform.io/providers/getcloudvix/cloudvix](https://registry.terraform.io/providers/getcloudvix/cloudvix). Full reference for every resource and data source is in [`docs/`](docs/) and on the registry page.
 
-## Configure
+## What it does
+
+- Orders, powers on and off, and deletes servers (`cloudvix_server`).
+- Manages SSH keys (`cloudvix_ssh_key`) and server snapshots (`cloudvix_snapshot`).
+- Reads locations, images and plans so nothing is hard-coded (`cloudvix_locations`, `cloudvix_images`, `cloudvix_plans`).
+- Guards your costs: `max_hourly_price`, a dedicated key with its own server count and spend limit, safe retries.
+
+## Install
 
 ```hcl
 terraform {
   required_providers {
-    cloudvix = { source = "getcloudvix/cloudvix" }
+    cloudvix = {
+      source  = "getcloudvix/cloudvix"
+      version = "~> 0.1"
+    }
   }
 }
 
@@ -21,6 +31,12 @@ data "cloudvix_plans" "all" {}
 ```
 
 Create a dedicated API key per project in the Cloudvix console (API and MCP) with only the rights the configuration needs, and set a server count and spend limit on it. The provider never logs the key. Plain `http://` addresses are refused.
+
+## Help and security
+
+- Bugs and questions: [open an issue](https://github.com/getcloudvix/terraform-provider-cloudvix/issues).
+- Security reports: see [SECURITY.md](SECURITY.md); please do not open a public issue.
+- Changes: [CHANGELOG.md](CHANGELOG.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). License: MIT.
 
 ## Develop
 
