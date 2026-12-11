@@ -1,6 +1,6 @@
 # Security policy
 
-Please report a vulnerability privately, not in a public issue: use GitHub's "Report a vulnerability" on the Security tab of this repository, or write to security@cloudvix.com. We answer within two working days.
+Please report a vulnerability privately, not in a public issue: use "Report a vulnerability" on the Security tab of this repository. We answer within two working days.
 
 Useful to include: provider version, a minimal configuration, and what you expected. Never send a real API key; revoke any key that may have leaked in the Cloudvix console.
 
