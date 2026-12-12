@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Plan: `ipv4`, `ipv6`, `hostname`, `hostname_status` and the prices no longer show as changing when only `power_state` changes.
+- Plan: `ipv4`, `hostname` and the prices no longer show as changing when only `power_state` changes.
 - Error for an SSH key that is already in the account now points to the `cloudvix_ssh_key` data source instead of `terraform import`.
 
 ## 0.1.0 (2026-12-11)

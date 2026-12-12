@@ -73,9 +73,9 @@ func computedStr(desc string) schema.StringAttribute {
 }
 
 // stableStr is a computed value that does not change when only power_state or
-// status changes: the planned value is the stored one, a missing value (for
-// example no IPv6) included. Without this the plan shows "known after apply"
-// for ip, hostname and prices on every power change.
+// status changes: the planned value is the stored one. Used only for values
+// that stay fixed for the life of the server (address, hostname, prices), not
+// for ones that can change after the plan (hostname_status, ipv6).
 func stableStr(desc string) schema.StringAttribute {
 	return schema.StringAttribute{Computed: true, Description: desc, PlanModifiers: []planmodifier.String{keepStateModifier{}}}
 }
@@ -83,11 +83,11 @@ func stableStr(desc string) schema.StringAttribute {
 type keepStateModifier struct{}
 
 func (keepStateModifier) Description(context.Context) string {
-	return "Keeps the stored value, also when it is empty, while the server exists."
+	return "Keeps the stored value while the server exists and is not replaced."
 }
 func (m keepStateModifier) MarkdownDescription(ctx context.Context) string { return m.Description(ctx) }
 func (keepStateModifier) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
-	if req.State.Raw.IsNull() || !req.PlanValue.IsUnknown() || !req.ConfigValue.IsNull() {
+	if req.State.Raw.IsNull() || req.StateValue.IsNull() || !req.PlanValue.IsUnknown() || !req.ConfigValue.IsNull() {
 		return
 	}
 	// A server that will be replaced gets a new address: keep nothing then.
@@ -133,9 +133,9 @@ func (r *serverResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Validators:  []validator.Int64{int64validator.Between(1, 60)}},
 			"status":          computedStr("`pending`, `provisioning`, `running`, `stopped`, `failed`, `deleting`."),
 			"ipv4":            stableStr("Public IPv4 address (SSH always uses the IP)."),
-			"ipv6":            stableStr("IPv6 address, when the server has one."),
+			"ipv6":            computedStr("IPv6 address, when the server has one."),
 			"hostname":        stableStr("Free test name on `clvx.app` that points at the IP. For production, point your own domain at `ipv4` with an A record."),
-			"hostname_status": stableStr("`ready`, `pending` or `failed`."),
+			"hostname_status": computedStr("`ready`, `pending` or `failed`."),
 			"price_hourly":    stableStr("Price per hour in euros."),
 			"price_daily":     stableStr("Price per day in euros."),
 			"created_at":      schema.StringAttribute{Computed: true, Description: "When the server was ordered (UTC).", PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},

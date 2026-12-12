@@ -59,3 +59,17 @@ func stateForServer(t *testing.T, sr resource.SchemaResponse, m serverModel) tfs
 	}
 	return s
 }
+
+func TestKeepStateModifierSkipsEmptyStoredValue(t *testing.T) {
+	f := &fakeCloud{servers: map[string]*client.Server{}, statuses: []string{"running"}}
+	r, sr := newServerResource(t, f, "")
+	created := doCreate(t, r, sr, srvPlan("DE", "ubuntu-24.04", "cvx-core-2"))
+	var stored serverModel
+	created.State.Get(context.Background(), &stored)
+	stored.IPv4 = types.StringNull()
+	same := stored
+	same.PowerState = types.StringValue("stopped")
+	if got := runKeepState(t, stored, same, types.StringUnknown()); !got.IsUnknown() {
+		t.Fatalf("an empty stored value may still appear later, so it stays unknown, got %v", got)
+	}
+}
