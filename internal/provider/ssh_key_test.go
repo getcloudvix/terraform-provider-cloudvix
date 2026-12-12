@@ -158,8 +158,8 @@ func TestSSHKeyExistingKeyWithOtherNameIsAnError(t *testing.T) {
 		t.Fatal(resp.Diagnostics)
 	}
 	resp := create(t, r, sr, "second", pub)
-	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "terraform import") {
-		t.Fatalf("expected a hint to import, got %v", resp.Diagnostics)
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), `data "cloudvix_ssh_key"`) {
+		t.Fatalf("expected a hint to use the data source, got %v", resp.Diagnostics)
 	}
 	if again := create(t, r, sr, "first", pub); again.Diagnostics.HasError() {
 		t.Fatal("same name and key must adopt the stored key:", again.Diagnostics)
