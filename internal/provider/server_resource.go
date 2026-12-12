@@ -72,6 +72,37 @@ func computedStr(desc string) schema.StringAttribute {
 	return schema.StringAttribute{Computed: true, Description: desc}
 }
 
+// stableStr is a computed value that does not change when only power_state or
+// status changes: the planned value is the stored one, a missing value (for
+// example no IPv6) included. Without this the plan shows "known after apply"
+// for ip, hostname and prices on every power change.
+func stableStr(desc string) schema.StringAttribute {
+	return schema.StringAttribute{Computed: true, Description: desc, PlanModifiers: []planmodifier.String{keepStateModifier{}}}
+}
+
+type keepStateModifier struct{}
+
+func (keepStateModifier) Description(context.Context) string {
+	return "Keeps the stored value, also when it is empty, while the server exists."
+}
+func (m keepStateModifier) MarkdownDescription(ctx context.Context) string { return m.Description(ctx) }
+func (keepStateModifier) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.State.Raw.IsNull() || !req.PlanValue.IsUnknown() || !req.ConfigValue.IsNull() {
+		return
+	}
+	// A server that will be replaced gets a new address: keep nothing then.
+	for _, name := range []string{"name", "location", "image", "plan", "billing", "ssh_key_id", "user_data"} {
+		var planned, stored types.String
+		if req.Plan.GetAttribute(ctx, path.Root(name), &planned).HasError() || req.State.GetAttribute(ctx, path.Root(name), &stored).HasError() {
+			return
+		}
+		if !planned.IsUnknown() && !planned.Equal(stored) {
+			return
+		}
+	}
+	resp.PlanValue = req.StateValue
+}
+
 func (r *serverResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	replace := []planmodifier.String{stringplanmodifier.RequiresReplace()}
 	resp.Schema = schema.Schema{
@@ -101,12 +132,12 @@ func (r *serverResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Description: "How long to wait for the new server to become `running` (1 to 60, default 10). On timeout the resource is marked tainted and the next apply replaces it.",
 				Validators:  []validator.Int64{int64validator.Between(1, 60)}},
 			"status":          computedStr("`pending`, `provisioning`, `running`, `stopped`, `failed`, `deleting`."),
-			"ipv4":            computedStr("Public IPv4 address (SSH always uses the IP)."),
-			"ipv6":            computedStr("IPv6 address, when the server has one."),
-			"hostname":        computedStr("Free test name on `clvx.app` that points at the IP. For production, point your own domain at `ipv4` with an A record."),
-			"hostname_status": computedStr("`ready`, `pending` or `failed`."),
-			"price_hourly":    computedStr("Price per hour in euros."),
-			"price_daily":     computedStr("Price per day in euros."),
+			"ipv4":            stableStr("Public IPv4 address (SSH always uses the IP)."),
+			"ipv6":            stableStr("IPv6 address, when the server has one."),
+			"hostname":        stableStr("Free test name on `clvx.app` that points at the IP. For production, point your own domain at `ipv4` with an A record."),
+			"hostname_status": stableStr("`ready`, `pending` or `failed`."),
+			"price_hourly":    stableStr("Price per hour in euros."),
+			"price_daily":     stableStr("Price per day in euros."),
 			"created_at":      schema.StringAttribute{Computed: true, Description: "When the server was ordered (UTC).", PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
 		},
 	}

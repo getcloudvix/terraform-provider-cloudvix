@@ -153,7 +153,7 @@ func (r *sshKeyResource) Create(ctx context.Context, req resource.CreateRequest,
 	}
 	if !created && key.Name != plan.Name.ValueString() {
 		resp.Diagnostics.AddError("This SSH key is already in your account",
-			fmt.Sprintf("The same key exists as %q (id %s). Import it with `terraform import <address> %s` and use that name, or remove the other key first.", key.Name, key.ID, key.ID))
+			fmt.Sprintf("The same key is already in your account as %q (id %s). To use it for servers without managing it here, read it with `data \"cloudvix_ssh_key\" \"existing\" { name = %q }` and pass `data.cloudvix_ssh_key.existing.id` as `ssh_key_id`. Or give this resource the same name (it then adopts the key). Avoid `terraform import` unless Terraform should own the key: `terraform destroy` would delete it.", key.Name, key.ID, key.Name))
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, sshKeyFromAPI(key, plan.PublicKey))...)

@@ -60,6 +60,8 @@ resource "cloudvix_ssh_key" "me" {
 }
 ```
 
+Your key is already in the account? Use `data "cloudvix_ssh_key"` with its `name` and pass `.id` as `ssh_key_id` (see the docs); do not import it, destroy would delete it.
+
 A private key is refused before anything is sent. If the same public key is already in your account under another name, apply stops and tells you to import it.
 
 ```hcl
