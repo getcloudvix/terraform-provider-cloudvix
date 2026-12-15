@@ -1,0 +1,23 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Provider version and Terraform or OpenTofu version
+    validations: {required: true}
+  - type: textarea
+    id: config
+    attributes:
+      label: Minimal configuration
+      description: Remove keys and anything private.
+      render: hcl
+    validations: {required: true}
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened and what you expected
+      description: Include the error text with its request id. Never paste your API key.
+    validations: {required: true}
