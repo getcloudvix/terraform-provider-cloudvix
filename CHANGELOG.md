@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `cloudvix_server`: changing `plan` to a bigger plan upgrades the server in place, with its disk and address kept. A smaller plan still replaces the server, now with a warning.
+
 ## 0.1.3 (2026-12-15)
 
 - Changing only the comment of a public key no longer replaces the SSH key (and the servers that use it).

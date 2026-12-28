@@ -102,7 +102,8 @@ func (r *serverResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 	replace := []planmodifier.String{stringplanmodifier.RequiresReplace()}
 	resp.Schema = schema.Schema{
 		Description: "A Cloudvix virtual server, ordered with an SSH key and paid hourly or daily from your prepaid balance. " +
-			"The API has no way to change a server in place, so changing `name`, `location`, `image`, `plan`, `billing` or `ssh_key_id` destroys and recreates it (the plan says so); only `power_state` changes in place. " +
+			"Changing `plan` to a bigger one upgrades the server in place (it keeps its disk and address, a running server restarts once, and there is no way back to a smaller plan). " +
+			"A smaller plan, or a change of `name`, `location`, `image`, `billing` or `ssh_key_id`, destroys and recreates the server (the plan says so); `power_state` changes in place. " +
 			"Needs an API key with `servers:write`, `servers:power` and `servers:delete` (and `servers:user_data` when `user_data` is used). " +
 			"Monthly and yearly servers need a card payment and cannot be created by Terraform. Password access is not supported: the password cannot be read back safely, so use an SSH key.",
 		Attributes: map[string]schema.Attribute{
@@ -112,7 +113,7 @@ func (r *serverResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Validators:  []validator.String{stringvalidator.LengthBetween(1, 63), stringvalidator.RegexMatches(nameRE, "must be lower-case letters, digits and dashes, not starting or ending with a dash")}},
 			"location": schema.StringAttribute{Required: true, PlanModifiers: replace, Description: "Location code, e.g. `DE`. See the `cloudvix_locations` data source."},
 			"image":    schema.StringAttribute{Required: true, PlanModifiers: replace, Description: "Operating system, e.g. `ubuntu-24.04`. See `cloudvix_images`."},
-			"plan":     schema.StringAttribute{Required: true, PlanModifiers: replace, Description: "Plan code. See `cloudvix_plans`."},
+			"plan":     schema.StringAttribute{Required: true, Description: "Plan code. See `cloudvix_plans`. A bigger plan is applied in place; a smaller one replaces the server."},
 			"billing": schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString("hourly"), PlanModifiers: replace,
 				Description: "`hourly` (default) or `daily`, both paid from the prepaid balance.",
 				Validators:  []validator.String{stringvalidator.OneOf("hourly", "daily")}},
@@ -538,6 +539,24 @@ func (r *serverResource) Update(ctx context.Context, req resource.UpdateRequest,
 		return
 	}
 	want := plan.PowerState.ValueString()
+	if target := plan.Plan.ValueString(); target != srv.Plan {
+		warning, err := r.upgradePlan(ctx, srv, target)
+		if err != nil {
+			resp.Diagnostics.AddError("Could not change the plan", err.Error())
+			return
+		}
+		if warning != "" {
+			resp.Diagnostics.AddWarning("Restart needed", warning)
+		}
+		if srv, err = r.client.GetServer(ctx, state.ID.ValueString(), 0); err != nil {
+			resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("plan"), target)...)
+			resp.Diagnostics.AddError("Could not read the server", err.Error())
+			return
+		}
+		upgraded := serverFromAPI(srv, state)
+		upgraded.UserData = plan.UserData
+		resp.Diagnostics.Append(resp.State.Set(ctx, upgraded)...)
+	}
 	deadline := time.Now().Add(10 * time.Minute)
 	if srv.Status == "pending" || srv.Status == "provisioning" {
 		if srv, err = r.waitForStatus(ctx, srv, deadline, "running", "stopped"); err != nil {
@@ -559,6 +578,9 @@ func (r *serverResource) Update(ctx context.Context, req resource.UpdateRequest,
 	if err != nil {
 		resp.Diagnostics.AddError("Could not read the server", err.Error())
 		return
+	}
+	if plan.PowerState.IsUnknown() {
+		plan.PowerState = state.PowerState
 	}
 	plan.PowerState = powerStateOf(srv.Status, plan.PowerState)
 	out := serverFromAPI(srv, plan)

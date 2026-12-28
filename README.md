@@ -84,7 +84,7 @@ Good to know:
 
 - **Hourly or daily billing only** (paid from your prepaid balance). Monthly and yearly need a card payment, which Terraform cannot make.
 - **SSH key access only.** A root password cannot be read back safely, so it is not offered.
-- **No in-place changes except `power_state`.** The API cannot rename or resize a server, so changing `name`, `location`, `image`, `plan`, `billing` or `ssh_key_id` replaces it; the plan shows that.
+- **In place: `power_state` and a bigger `plan`.** An upgrade keeps the disk and address, restarts a running server once and cannot be undone. A smaller `plan`, or a change of `name`, `location`, `image`, `billing` or `ssh_key_id`, replaces the server; the plan output shows that.
 - **Safe retries.** Every order and delete carries an `Idempotency-Key`; a retry after a timeout cannot order twice.
 - **Waiting.** Create waits for `running` (`create_timeout_minutes`, default 10). On timeout the server stays in state as tainted. A server that fails to be created is cleaned up (nothing was charged).
 - **Delete** sends the server's exact name as the API requires.

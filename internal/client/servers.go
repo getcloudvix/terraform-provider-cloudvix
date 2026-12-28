@@ -89,6 +89,7 @@ func (c *Client) PowerAction(ctx context.Context, id, typ, idempotencyKey string
 type PriceEstimate struct {
 	PricePerHour string `json:"price_per_hour"`
 	PricePerDay  string `json:"price_per_day"`
+	FitsBalance  *bool  `json:"fits_balance"`
 }
 
 func (c *Client) EstimatePrice(ctx context.Context, location, image, plan, billing string) (*PriceEstimate, error) {

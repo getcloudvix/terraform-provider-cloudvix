@@ -42,7 +42,7 @@ If a call is refused, the provider returns the API error. A missing right is `40
 
 - **Hourly or daily billing and SSH-key access only.** Both are paid from your prepaid balance. Monthly and yearly servers need a card payment in the dashboard. A root password cannot be read back safely, so servers are ordered with an SSH key.
 - **Prices are strings in euros**, exactly as the API shows them (`price_hourly`, `price_daily`, and on plans also `price_monthly` and `price_yearly`). Only hourly and daily can be ordered here.
-- **Changes replace the server.** The API cannot rename or resize a server, so only `power_state` changes in place. A stopped server is still billed. The plan says "must be replaced" before you confirm. Changing or removing `user_data` also replaces the server: it runs once, as root, at first boot.
+- **Most changes replace the server.** `power_state` changes in place, and so does `plan` when the new plan is bigger (disk and address are kept, a running server restarts once, no way back). A stopped server is still billed. The plan says "must be replaced" before you confirm. Changing or removing `user_data` also replaces the server: it runs once, as root, at first boot.
 - **Safe retries.** Orders and deletes carry an `Idempotency-Key`; a retry cannot order twice. If a connection fails mid-order, the error tells you to check your servers list before applying again.
 - **Cost guard.** `max_hourly_price` refuses an order whose hourly price is higher. A daily server is compared by its hourly price. An empty string `""` switches the limit off.
 - **Waiting.** Create waits for `running` (`create_timeout_minutes`, 1 to 60, default 10). On timeout the server stays in state as tainted and the next apply replaces it. A snapshot waits for `available` (1 to 180 minutes, default 30).
@@ -100,8 +100,8 @@ Titles are the provider's own. Details come from the API or from the check that 
 
 These are decisions of the API and the account, not settings you can switch on:
 
-- Resize a server or change its plan in place: a new plan is a new server, so Terraform replaces it.
-- Rename a server in place: a new name replaces it as well. Only `power_state` changes in place.
+- Move a server to a smaller plan in place: a smaller plan is a new server, so Terraform replaces it.
+- Rename a server in place: a new name replaces it as well. Only `power_state` and an upgrade of `plan` change in place.
 - Order monthly or yearly servers: they are paid by card in the dashboard. Their prices are still on `cloudvix_plans`.
 - Log in with a root password: servers are ordered with an SSH key.
 - Restore a server from a snapshot: Terraform creates and deletes snapshots. Restoring is done in the dashboard.

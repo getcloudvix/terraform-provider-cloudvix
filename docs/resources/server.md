@@ -3,12 +3,12 @@
 page_title: "cloudvix_server Resource - cloudvix"
 subcategory: ""
 description: |-
-  A Cloudvix virtual server, ordered with an SSH key and paid hourly or daily from your prepaid balance. The API has no way to change a server in place, so changing name, location, image, plan, billing or ssh_key_id destroys and recreates it (the plan says so); only power_state changes in place. Needs an API key with servers:write, servers:power and servers:delete (and servers:user_data when user_data is used). Monthly and yearly servers need a card payment and cannot be created by Terraform. Password access is not supported: the password cannot be read back safely, so use an SSH key.
+  A Cloudvix virtual server, ordered with an SSH key and paid hourly or daily from your prepaid balance. Changing plan to a bigger one upgrades the server in place (it keeps its disk and address, a running server restarts once, and there is no way back to a smaller plan). A smaller plan, or a change of name, location, image, billing or ssh_key_id, destroys and recreates the server (the plan says so); power_state changes in place. Needs an API key with servers:write, servers:power and servers:delete (and servers:user_data when user_data is used). Monthly and yearly servers need a card payment and cannot be created by Terraform. Password access is not supported: the password cannot be read back safely, so use an SSH key.
 ---
 
 # cloudvix_server (Resource)
 
-A Cloudvix virtual server, ordered with an SSH key and paid hourly or daily from your prepaid balance. The API has no way to change a server in place, so changing `name`, `location`, `image`, `plan`, `billing` or `ssh_key_id` destroys and recreates it (the plan says so); only `power_state` changes in place. Needs an API key with `servers:write`, `servers:power` and `servers:delete` (and `servers:user_data` when `user_data` is used). Monthly and yearly servers need a card payment and cannot be created by Terraform. Password access is not supported: the password cannot be read back safely, so use an SSH key.
+A Cloudvix virtual server, ordered with an SSH key and paid hourly or daily from your prepaid balance. Changing `plan` to a bigger one upgrades the server in place (it keeps its disk and address, a running server restarts once, and there is no way back to a smaller plan). A smaller plan, or a change of `name`, `location`, `image`, `billing` or `ssh_key_id`, destroys and recreates the server (the plan says so); `power_state` changes in place. Needs an API key with `servers:write`, `servers:power` and `servers:delete` (and `servers:user_data` when `user_data` is used). Monthly and yearly servers need a card payment and cannot be created by Terraform. Password access is not supported: the password cannot be read back safely, so use an SSH key.
 
 ## Example Usage
 
@@ -43,7 +43,7 @@ output "web_ip" {
 
 - `image` (String) Operating system, e.g. `ubuntu-24.04`. See `cloudvix_images`.
 - `location` (String) Location code, e.g. `DE`. See the `cloudvix_locations` data source.
-- `plan` (String) Plan code. See `cloudvix_plans`.
+- `plan` (String) Plan code. See `cloudvix_plans`. A bigger plan is applied in place; a smaller one replaces the server.
 - `ssh_key_id` (String) Id of a `cloudvix_ssh_key`. Servers ordered with a key accept only that key over SSH.
 
 ### Optional

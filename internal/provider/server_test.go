@@ -38,9 +38,16 @@ type fakeCloud struct {
 	getCount      int
 	deleteCalls   int
 	failActions   bool
+
+	planOff     bool
+	planReason  string
+	planOptions []client.PlanOption
+	planFails   string
+	planBodies  []map[string]string
+	change      *client.PlanChange
 }
 
-const catalogJSON = `{"locations":[{"code":"DE","country":"Germany","city":"Frankfurt","provisioning":{"typical_minutes":3,"slow_after_minutes":15,"measured":true}}],"images":[{"slug":"ubuntu-24.04","family":"ubuntu","version":"24.04","locations":["DE"]}],"plans":[{"code":"cvx-core-2","plan_name":"Core 2","plan_line":null,"family":"core","cpu":null,"vcpu":2,"ram_gb":4,"disk_gb":40,"disk_type":"nvme","traffic_tb":2,"port_mbps":1000,"prices":{"currency":"EUR","hourly":"0.01","daily":"0.2","monthly":"5","yearly":"50"},"availability":{"DE":"available"}}],"api_billing":["hourly","daily"]}`
+const catalogJSON = `{"locations":[{"code":"DE","country":"Germany","city":"Frankfurt","provisioning":{"typical_minutes":3,"slow_after_minutes":15,"measured":true}}],"images":[{"slug":"ubuntu-24.04","family":"ubuntu","version":"24.04","locations":["DE"]}],"plans":[{"code":"cvx-core-2","plan_name":"Core 2","plan_line":null,"family":"core","cpu":null,"vcpu":2,"ram_gb":4,"disk_gb":40,"disk_type":"nvme","traffic_tb":2,"port_mbps":1000,"prices":{"currency":"EUR","hourly":"0.01","daily":"0.2","monthly":"5","yearly":"50"},"availability":{"DE":"available"}},{"code":"cvx-core-1","plan_name":"cvx-core-1","family":"core","vcpu":1,"ram_gb":2,"disk_gb":20,"disk_type":"nvme","traffic_tb":2,"port_mbps":1000,"prices":{"currency":"EUR","hourly":"0.01","daily":"0.2","monthly":"3","yearly":"50"},"availability":{"DE":"available"}},{"code":"cvx-core-4","plan_name":"cvx-core-4","family":"core","vcpu":4,"ram_gb":8,"disk_gb":80,"disk_type":"nvme","traffic_tb":2,"port_mbps":1000,"prices":{"currency":"EUR","hourly":"0.01","daily":"0.2","monthly":"10","yearly":"50"},"availability":{"DE":"available"}}],"api_billing":["hourly","daily"]}`
 
 func (f *fakeCloud) handler(t *testing.T) http.Handler {
 	byKey := map[string]*client.Server{}
@@ -86,6 +93,37 @@ func (f *fakeCloud) handler(t *testing.T) http.Handler {
 			f.servers[s.ID] = s
 			byKey[key] = s
 			write(201, s)
+		case strings.HasSuffix(r.URL.Path, "/plan"):
+			if f.planOff {
+				write(404, map[string]any{"error": map[string]string{"code": "not_found", "message": "Not found."}})
+				return
+			}
+			s := f.servers[strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/servers/"), "/plan")]
+			if r.Method == "POST" {
+				var b map[string]string
+				_ = json.NewDecoder(r.Body).Decode(&b)
+				f.planBodies = append(f.planBodies, b)
+				f.change = &client.PlanChange{ID: "change-1", ToPlan: b["plan"], Status: "in_progress"}
+				write(200, map[string]any{"change": f.change})
+				return
+			}
+			info := client.PlanInfo{Plan: s.Plan, Options: f.planOptions, Change: f.change}
+			if f.planReason != "" {
+				info.UnavailableReason = &f.planReason
+				info.Options = []client.PlanOption{}
+			}
+			if f.change != nil && f.change.Status == "in_progress" {
+				done := *f.change
+				if f.planFails != "" {
+					done.Status, done.Error = "failed", &f.planFails
+				} else {
+					done.Status = "done"
+					s.Plan, s.Price.Hourly, s.Price.Daily = done.ToPlan, "0.02", "0.4"
+				}
+				info.Change = f.change
+				f.change = &done
+			}
+			write(200, info)
 		case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/servers/"):
 			f.getCount++
 			if f.getErrors > 0 {

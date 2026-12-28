@@ -35,8 +35,8 @@ The titles below are the provider's own. The detail is the API message or the ch
 
 ## What Terraform cannot do here
 
-- Resize a server or change its plan in place. A new `plan` replaces the server. The plan output says so before you confirm.
-- Rename a server in place. A new `name` replaces it. Only `power_state` (`running` or `stopped`) changes in place. A stopped server is still billed.
+- Move a server to a smaller plan in place. A smaller `plan` replaces the server, and the plan output warns before you confirm. A bigger `plan` upgrades it in place (not for Windows).
+- Rename a server in place. A new `name` replaces it. Only `power_state` (`running` or `stopped`) and an upgrade of `plan` change in place. A stopped server is still billed.
 - Order monthly or yearly servers. They are paid by card in the dashboard. `cloudvix_plans` still shows `price_monthly` and `price_yearly`. Terraform orders `hourly` (default) and `daily` from your balance. Prices are strings in euros.
 - Log in with a root password. Servers are ordered with an SSH key. A private key is refused before anything is sent.
 - Restore a server from a snapshot. Terraform creates and deletes snapshots. Restoring is done in the dashboard.

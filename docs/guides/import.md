@@ -34,7 +34,7 @@ A server ordered with a password has no SSH key, so Terraform plans to replace i
 
 `user_data` cannot be read back from the API. After an import, the value in your configuration is only recorded. Changing or removing it later replaces the server.
 
-Only `power_state` can change in place after the import. Any other change replaces the server.
+After the import, `power_state` and an upgrade of `plan` change in place. Any other change replaces the server. If you upgraded a server in the dashboard, set the new `plan` in your configuration first: an older, smaller value replaces the server.
 
 ## Snapshot
 
