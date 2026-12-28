@@ -95,7 +95,7 @@ terraform apply
 
 Apply waits until the server is `running` (`create_timeout_minutes`, 1 to 60, default 10). If that takes longer, the server stays in state as tainted and the next apply replaces it. A server that fails to be created is cleaned up and nothing is charged.
 
-Only `power_state` (`"running"` or `"stopped"`) changes in place. A stopped server is still billed. Changing `name`, `location`, `image`, `plan`, `billing`, `ssh_key_id` or `user_data` replaces the server, and the plan says so before you confirm.
+`power_state` (`"running"` or `"stopped"`) changes in place, and so does a change of `plan` to a bigger one: the disk and address are kept, a running server restarts once, and there is no way back to a smaller plan. A stopped server is still billed. A smaller plan, or a change of `name`, `location`, `image`, `billing`, `ssh_key_id` or `user_data`, replaces the server, and the plan says so before you confirm.
 
 `user_data` is optional cloud-init (up to 12 KiB). It needs the key right `servers:user_data`, runs once as root at first boot, and is stored in state. Keep the state private:
 
