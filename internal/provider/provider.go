@@ -99,5 +99,5 @@ func (p *cloudvixProvider) Resources(context.Context) []func() resource.Resource
 }
 
 func (p *cloudvixProvider) DataSources(context.Context) []func() datasource.DataSource {
-	return []func() datasource.DataSource{NewLocationsDataSource, NewImagesDataSource, NewPlansDataSource, NewSSHKeyDataSource}
+	return []func() datasource.DataSource{NewLocationsDataSource, NewImagesDataSource, NewPlansDataSource, NewSSHKeyDataSource, NewAccountDataSource, NewBalanceDataSource}
 }

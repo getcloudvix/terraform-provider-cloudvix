@@ -73,7 +73,8 @@ Apply waits until the server is `running`. A server that fails to be created is 
 | `cloudvix_ssh_key` | `ssh_keys:write` |
 | `cloudvix_server` | `servers:write`, `servers:power`, `servers:delete` (`servers:user_data` when `user_data` is set) |
 | `cloudvix_snapshot` | `snapshots:write`; destroying also needs `snapshots:delete` and the key permission "Allow snapshot deletes" |
-| data sources | `read` |
+| `cloudvix_balance` | `billing:read` (not part of the "CI / Terraform" preset) |
+| other data sources | `read` |
 
 If a call is refused, the provider returns the API error. A missing right is `403` with code `permission_denied`, and the message names the right. Rights cannot be added to an existing key: create a new key and update `CLOUDVIX_API_KEY`.
 

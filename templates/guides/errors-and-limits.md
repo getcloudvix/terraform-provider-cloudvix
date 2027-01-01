@@ -33,7 +33,8 @@ The titles below are the provider's own. The detail is the API message or the ch
 | `cloudvix_ssh_key` | `ssh_keys:write` |
 | `cloudvix_server` | `servers:write`, `servers:power`, `servers:delete` (`servers:user_data` when `user_data` is set) |
 | `cloudvix_snapshot` | `snapshots:write`; destroying also needs `snapshots:delete` and the key permission "Allow snapshot deletes" |
-| data sources | `read` |
+| `cloudvix_balance` | `billing:read` (not part of the "CI / Terraform" preset) |
+| other data sources | `read` |
 
 ## What Terraform cannot do here
 

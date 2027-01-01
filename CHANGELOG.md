@@ -3,6 +3,8 @@
 ## Unreleased
 
 - `cloudvix_server`: new optional `promo_code`, a discount on the first month of the server. It is sent only when the server is ordered; changing or removing it later does not touch the server. A refused code orders nothing, and a replacement is stopped at plan time when the code no longer works.
+- New data source `cloudvix_account`: the account behind the API key, with its server limit (key right `read`).
+- New data source `cloudvix_balance`: the prepaid balance, how long it lasts and whether auto top-up is on (key right `billing:read`).
 
 ## 0.1.4 (2027-01-01)
 

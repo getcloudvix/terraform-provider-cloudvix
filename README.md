@@ -8,6 +8,7 @@ Terraform and OpenTofu provider for [Cloudvix](https://cloudvix.com) virtual ser
 - Orders, powers on and off, and deletes servers (`cloudvix_server`).
 - Manages SSH keys (`cloudvix_ssh_key`) and server snapshots (`cloudvix_snapshot`).
 - Reads locations, images and plans so nothing is hard-coded (`cloudvix_locations`, `cloudvix_images`, `cloudvix_plans`).
+- Reads your account and prepaid balance (`cloudvix_account`, `cloudvix_balance`).
 - Guards your costs: `max_hourly_price`, a dedicated key with its own server count and spend limit, safe retries.
 
 ## Install
@@ -52,6 +53,8 @@ go test -race ./...
 | `cloudvix_server` | resource (import by id) | `servers:write`, `servers:power`, `servers:delete` (+ `servers:user_data` when `user_data` is set) |
 | `cloudvix_snapshot` | resource (import `server_id/snapshot_id`) | `snapshots:write`; destroy needs `snapshots:delete` and the key permission "Allow snapshot deletes" |
 | `cloudvix_locations`, `cloudvix_images`, `cloudvix_plans` | data sources | `read` |
+| `cloudvix_account` | data source | `read` |
+| `cloudvix_balance` | data source | `billing:read` (not part of the "CI / Terraform" preset) |
 
 ```hcl
 resource "cloudvix_ssh_key" "me" {
