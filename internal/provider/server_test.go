@@ -28,6 +28,10 @@ type fakeCloud struct {
 	actions   []string
 	estimate  string
 
+	promoRefusal   string
+	orderBodies    []client.CreateServerRequest
+	estimatePromos []string
+
 	getErrors     int
 	getFailAll    bool
 	postPrice     string
@@ -60,6 +64,13 @@ func (f *fakeCloud) handler(t *testing.T) http.Handler {
 		case r.URL.Path == "/catalog":
 			_, _ = w.Write([]byte(catalogJSON))
 		case r.URL.Path == "/price-estimate":
+			if code := r.URL.Query().Get("promo_code"); code != "" {
+				f.estimatePromos = append(f.estimatePromos, code)
+				if f.promoRefusal != "" {
+					write(400, map[string]any{"error": map[string]string{"code": f.promoRefusal, "message": "Retry without `promo_code`."}})
+					return
+				}
+			}
 			p := f.estimate
 			if p == "" {
 				p = "0.01"
@@ -79,6 +90,11 @@ func (f *fakeCloud) handler(t *testing.T) http.Handler {
 			}
 			var b client.CreateServerRequest
 			_ = json.NewDecoder(r.Body).Decode(&b)
+			f.orderBodies = append(f.orderBodies, b)
+			if b.PromoCode != nil && f.promoRefusal != "" {
+				write(400, map[string]any{"error": map[string]string{"code": f.promoRefusal, "message": "Retry without `promo_code`."}})
+				return
+			}
 			f.orders++
 			name := "cvx-test"
 			if b.Name != nil {
@@ -222,7 +238,7 @@ func newServerResource(t *testing.T, f *fakeCloud, maxPrice string) (*serverReso
 
 func srvPlan(loc, img, plan string) serverModel {
 	return serverModel{ID: types.StringUnknown(), Name: types.StringValue("web-1"), Location: types.StringValue(loc), Image: types.StringValue(img), Plan: types.StringValue(plan),
-		Billing: types.StringValue("hourly"), SSHKeyID: types.StringValue("11111111-1111-4111-8111-111111111111"), UserData: types.StringNull(),
+		Billing: types.StringValue("hourly"), SSHKeyID: types.StringValue("11111111-1111-4111-8111-111111111111"), UserData: types.StringNull(), PromoCode: types.StringNull(),
 		PowerState: types.StringUnknown(), CreateTimeout: types.Int64Value(1), Status: types.StringUnknown(), IPv4: types.StringUnknown(), IPv6: types.StringUnknown(),
 		Hostname: types.StringUnknown(), HostnameState: types.StringUnknown(), PriceHourly: types.StringUnknown(), PriceDaily: types.StringUnknown(), CreatedAt: types.StringUnknown()}
 }

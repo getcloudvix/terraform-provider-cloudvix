@@ -58,6 +58,8 @@ Apply waits until the server is `running` (`create_timeout_minutes`, 1 to 60, de
 
 `power_state` (`"running"` or `"stopped"`) changes in place, and so does a change of `plan` to a bigger one: the disk and address are kept, a running server restarts once, and there is no way back to a smaller plan. A stopped server is still billed. A smaller plan, or a change of `name`, `location`, `image`, `billing`, `ssh_key_id` or `user_data`, replaces the server, and the plan says so before you confirm.
 
+`promo_code` is an optional promo code or a friend's invite code for a discount on the first month of the server. It is used only when the server is ordered; changing or removing it later does nothing to the server. A code works once per account, so remove it before you replace the server. A code that does not work refuses the order.
+
 `user_data` is optional cloud-init (up to 12 KiB). It needs the key right `servers:user_data`, runs once as root at first boot, and is stored in state. Keep the state private:
 
 ```gitignore

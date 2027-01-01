@@ -50,7 +50,13 @@ func (r *serverResource) ModifyPlan(ctx context.Context, req resource.ModifyPlan
 	var plan, state serverModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() || plan.Plan.Equal(state.Plan) {
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if plan.Plan.Equal(state.Plan) {
+		if replacesServer(plan, state) {
+			r.promoStillWorks(ctx, plan, &resp.Diagnostics)
+		}
 		return
 	}
 	replace := func(why string) {
@@ -158,11 +164,31 @@ func (r *serverResource) newOrderPossible(ctx context.Context, m serverModel, di
 	if msg == "" {
 		msg = r.cannotOrder(ctx, cat, location, image, target, m.Billing.ValueString())
 	}
+	if msg == "" {
+		r.promoStillWorks(ctx, m, diags)
+		if diags.HasError() {
+			return false
+		}
+	}
 	if msg != "" {
 		diags.AddAttributeError(path.Root("plan"), "The new server could not be ordered", msg+" Nothing was changed.")
 		return false
 	}
 	return true
+}
+
+func (r *serverResource) promoStillWorks(ctx context.Context, m serverModel, diags *diag.Diagnostics) {
+	if r.client == nil || !orderKnown(m) || m.PromoCode.IsNull() || m.PromoCode.IsUnknown() {
+		return
+	}
+	_, err := r.client.EstimatePrice(ctx, m.Location.ValueString(), m.Image.ValueString(), m.Plan.ValueString(), m.Billing.ValueString(), m.PromoCode.ValueString())
+	switch {
+	case err == nil:
+	case isPromoRefusal(err):
+		addPromoError(diags, err, "Nothing was changed: the server is not replaced.")
+	default:
+		diags.AddAttributeError(path.Root("promo_code"), "Could not check the promo code", err.Error()+"\n\nNothing was changed.")
+	}
 }
 
 func upgrading(info *client.PlanInfo, target string) bool {
@@ -193,7 +219,7 @@ func (r *serverResource) cannotOrder(ctx context.Context, cat *client.Catalog, l
 			return fmt.Sprintf("Plan %s is not available in location %s now.", target, location)
 		}
 	}
-	est, err := r.client.EstimatePrice(ctx, location, image, target, billing)
+	est, err := r.client.EstimatePrice(ctx, location, image, target, billing, "")
 	if err != nil {
 		return "Could not check the price: " + err.Error() + "."
 	}

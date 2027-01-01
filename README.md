@@ -91,6 +91,7 @@ Good to know:
 - **`max_hourly_price`** is checked against the price estimate before ordering and against the price of the created server; for `daily` servers it is compared with the hourly price. `max_hourly_price = ""` switches the limit off, also over the environment variable.
 - **Interrupted apply.** If an order may have reached Cloudvix but the answer was lost, the error says so: check your servers list before applying again, or you could pay for two.
 - **Import** works by server id. A server that has no SSH key (ordered with a password elsewhere) will be planned for replacement because `ssh_key_id` is required here.
+- **`promo_code`** (optional) is a discount on the first month, sent only with the order. Changing or removing it later does nothing to the server. A code works once per account, so remove it before you replace the server.
 - Changing or removing `user_data` replaces the server, since it only runs at first boot.
 - `user_data` is sensitive, runs as root at first boot and is kept in state: keep your state private.
 

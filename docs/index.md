@@ -85,6 +85,7 @@ If a call is refused, the provider returns the API error. A missing right is `40
 - **Safe retries.** Orders and deletes carry an `Idempotency-Key`; a retry cannot order twice. If a connection fails mid-order, the error tells you to check your servers list before applying again.
 - **Cost guard.** `max_hourly_price` refuses an order whose hourly price is higher. A daily server is compared by its hourly price. An empty string `""` switches the limit off.
 - **Waiting.** Create waits for `running` (`create_timeout_minutes`, 1 to 60, default 10). On timeout the server stays in state as tainted and the next apply replaces it. A snapshot waits for `available` (1 to 180 minutes, default 30).
+- **Promo codes.** `promo_code` on `cloudvix_server` gives a discount on the first month of that server. It is sent only with the order: changing or removing it later does nothing to the server. A code works once per account, so remove it before you replace the server. `max_hourly_price` is compared with the price without the discount.
 - **State is secret.** `user_data` is stored in state and can hold secrets. Do not commit state. The API key stays out of it when you pass it in the environment.
 
 ```gitignore
@@ -131,6 +132,7 @@ Titles are the provider's own. Details come from the API or from the check that 
 - **Server is more expensive than max_hourly_price.** The plan costs more per hour than your limit, and nothing was ordered. Choose a smaller plan or raise the limit. The check uses the price estimate before the order and the price of the created server after it.
 - **This SSH key is already in your account.** The same key exists under another name. The message gives that name and id. Read it with the `cloudvix_ssh_key` data source, or give this resource the same name so it adopts the key.
 - **Could not order the server**, and the detail says the order may have reached Cloudvix. The connection failed while ordering. Look at your servers list before you run apply again, or you could pay for two servers.
+- **The promo code cannot be used.** The code was refused and nothing was ordered. Remove `promo_code` or use a code that works.
 - **The server did not become ready in time.** The server stays in state as tainted and the next apply replaces it. For a slow order raise `create_timeout_minutes`, or write to support. `cloudvix_locations` reports `typical_minutes` and `slow_after_minutes` (after that many minutes without `running`, contact support).
 - **The server could not be created.** The server failed and was cleaned up; nothing was charged.
 - **403 `permission_denied`.** The key lacks the right the message names. Create a new key with that right and update `CLOUDVIX_API_KEY`.

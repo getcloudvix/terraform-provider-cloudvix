@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `cloudvix_server`: new optional `promo_code`, a discount on the first month of the server. It is sent only when the server is ordered; changing or removing it later does not touch the server. A refused code orders nothing, and a replacement is stopped at plan time when the code no longer works.
+
 ## 0.1.4 (2027-01-01)
 
 - `cloudvix_server`: changing `plan` to a bigger plan upgrades the server in place, with its disk and address kept. A smaller plan still replaces the server, now with a warning.

@@ -52,6 +52,7 @@ output "web_ip" {
 - `create_timeout_minutes` (Number) How long to wait for the new server to become `running` (1 to 60, default 10). On timeout the resource is marked tainted and the next apply replaces it.
 - `name` (String) Hostname: 1 to 63 lower-case letters, digits and dashes. Left out: a name like `cvx-7f3a` is generated.
 - `power_state` (String) `running` or `stopped`. Changing it starts or stops the server in place. A stopped server is still billed.
+- `promo_code` (String) Optional promo code or a friend's invite code (4 to 16 letters and digits) for a discount on the first month of this server. Sent only when the server is ordered: changing or removing it later changes nothing on the server and does not replace it. A code that does not work refuses the order. A code works once per account, so before you replace the server, remove `promo_code`. `max_hourly_price` is compared with the price without the discount.
 - `user_data` (String, Sensitive) Optional cloud-init user data (up to 12 KiB). Changing or removing it replaces the server (it only runs at first boot). It runs as root once at first boot, needs the key right `servers:user_data`, is stored in state (keep your state private) and cannot be read back from the API: after `terraform import` the configured value is just recorded.
 
 ### Read-Only

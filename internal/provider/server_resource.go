@@ -11,6 +11,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -51,6 +52,7 @@ type serverModel struct {
 	Billing       types.String `tfsdk:"billing"`
 	SSHKeyID      types.String `tfsdk:"ssh_key_id"`
 	UserData      types.String `tfsdk:"user_data"`
+	PromoCode     types.String `tfsdk:"promo_code"`
 	PowerState    types.String `tfsdk:"power_state"`
 	CreateTimeout types.Int64  `tfsdk:"create_timeout_minutes"`
 	Status        types.String `tfsdk:"status"`
@@ -121,6 +123,9 @@ func (r *serverResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 			"user_data": schema.StringAttribute{Optional: true, Sensitive: true, PlanModifiers: []planmodifier.String{replaceUnlessStateNull{}},
 				Description: "Optional cloud-init user data (up to 12 KiB). Changing or removing it replaces the server (it only runs at first boot). It runs as root once at first boot, needs the key right `servers:user_data`, is stored in state (keep your state private) and cannot be read back from the API: after `terraform import` the configured value is just recorded.",
 				Validators:  []validator.String{stringvalidator.LengthAtMost(12288)}},
+			"promo_code": schema.StringAttribute{Optional: true,
+				Description: "Optional promo code or a friend's invite code (4 to 16 letters and digits) for a discount on the first month of this server. Sent only when the server is ordered: changing or removing it later changes nothing on the server and does not replace it. A code that does not work refuses the order. A code works once per account, so before you replace the server, remove `promo_code`. `max_hourly_price` is compared with the price without the discount.",
+				Validators:  []validator.String{stringvalidator.LengthBetween(4, 16)}},
 			"power_state": schema.StringAttribute{Optional: true, Computed: true,
 				Description: "`running` or `stopped`. Changing it starts or stops the server in place. A stopped server is still billed.",
 				Validators:  []validator.String{stringvalidator.OneOf("running", "stopped")}},
@@ -203,6 +208,16 @@ func definitelyNotOrdered(err error) bool {
 	return errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != 408 && ae.Status != 429
 }
 
+func isPromoRefusal(err error) bool {
+	var ae *client.APIError
+	return errors.As(err, &ae) && strings.HasPrefix(ae.Code, "promo_")
+}
+
+func addPromoError(diags *diag.Diagnostics, err error, outcome string) {
+	diags.AddAttributeError(path.Root("promo_code"), "The promo code cannot be used",
+		err.Error()+"\n\n"+outcome+" Remove `promo_code` from the configuration and apply again to order at the normal price.")
+}
+
 func isBusy(err error) bool {
 	var ae *client.APIError
 	return errors.As(err, &ae) && ae.Status == 409 && (ae.Code == "invalid_state" || ae.Code == "action_in_progress")
@@ -253,7 +268,7 @@ func (r *serverResource) Create(ctx context.Context, req resource.CreateRequest,
 		return
 	}
 
-	est, err := r.client.EstimatePrice(ctx, loc, img, pl, billing)
+	est, err := r.client.EstimatePrice(ctx, loc, img, pl, billing, "")
 	if err != nil {
 		resp.Diagnostics.AddError("Could not check the price", err.Error())
 		return
@@ -276,8 +291,16 @@ func (r *serverResource) Create(ctx context.Context, req resource.CreateRequest,
 		u := plan.UserData.ValueString()
 		body.UserData = &u
 	}
+	if !plan.PromoCode.IsNull() {
+		p := plan.PromoCode.ValueString()
+		body.PromoCode = &p
+	}
 	srv, err := r.client.CreateServer(ctx, body, newKey())
 	if err != nil {
+		if isPromoRefusal(err) {
+			addPromoError(&resp.Diagnostics, err, "Nothing was ordered.")
+			return
+		}
 		msg := err.Error()
 		if !definitelyNotOrdered(err) {
 			msg += "\n\nThe order may have reached Cloudvix before the connection failed. Check your servers list (console or `GET /v1/servers`) before running apply again, so you are not charged for two servers."
@@ -487,7 +510,7 @@ func serverFromAPI(s *client.Server, prior serverModel) *serverModel {
 	m := &serverModel{
 		ID: types.StringValue(s.ID), Name: types.StringValue(s.Name), Location: types.StringValue(s.Location), Image: types.StringValue(s.Image),
 		Plan: types.StringValue(s.Plan), Billing: types.StringValue(s.Billing), SSHKeyID: strOrNull(s.SSHKeyID),
-		UserData: prior.UserData, CreateTimeout: prior.CreateTimeout,
+		UserData: prior.UserData, PromoCode: prior.PromoCode, CreateTimeout: prior.CreateTimeout,
 		PowerState: powerStateOf(s.Status, prior.PowerState), Status: types.StringValue(s.Status),
 		IPv4: strOrNull(s.IPv4), IPv6: types.StringNull(), Hostname: strOrNull(s.Hostname), HostnameState: strOrNull(s.HostnameState),
 		PriceHourly: types.StringValue(s.Price.Hourly), PriceDaily: types.StringValue(s.Price.Daily), CreatedAt: types.StringValue(s.CreatedAt),
@@ -554,7 +577,7 @@ func (r *serverResource) Update(ctx context.Context, req resource.UpdateRequest,
 			return
 		}
 		upgraded := serverFromAPI(srv, state)
-		upgraded.UserData = plan.UserData
+		upgraded.UserData, upgraded.PromoCode = plan.UserData, plan.PromoCode
 		resp.Diagnostics.Append(resp.State.Set(ctx, upgraded)...)
 	}
 	deadline := time.Now().Add(10 * time.Minute)

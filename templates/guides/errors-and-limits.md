@@ -18,6 +18,8 @@ The titles below are the provider's own. The detail is the API message or the ch
 
 **Could not order the server.** When the connection fails while ordering, the detail says the order may have reached Cloudvix. Look at your servers list before you run apply again, or you could pay for two servers. Orders carry an `Idempotency-Key`, so a retry of the same order does not create a second server; a new apply after you dismiss the error can.
 
+**The promo code cannot be used.** The API refused `promo_code`: `promo_invalid` (unknown, switched off or not usable for this account), `promo_used`, `promo_expired` or `promo_disabled`. Nothing is ordered, and a server that would have been replaced is not destroyed when the plan finds this out. Remove `promo_code` and apply again to order at the normal price. A code works once per account: do not put one code on several servers, and remove it before you replace a server (`-replace` and a tainted server are not checked in advance).
+
 **The server did not become ready in time.** The server stays in state as tainted and the next apply replaces it. Raise `create_timeout_minutes` (1 to 60, default 10), or write to support. `cloudvix_locations` includes `typical_minutes` and `slow_after_minutes`.
 
 **The server could not be created.** The server failed. It is cleaned up and nothing is charged.

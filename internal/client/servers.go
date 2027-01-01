@@ -34,14 +34,15 @@ type Server struct {
 }
 
 type CreateServerRequest struct {
-	Name     *string `json:"name,omitempty"`
-	Location string  `json:"location"`
-	Image    string  `json:"image"`
-	Plan     string  `json:"plan"`
-	Billing  string  `json:"billing"`
-	Access   string  `json:"access"`
-	SSHKeyID string  `json:"ssh_key_id"`
-	UserData *string `json:"user_data,omitempty"`
+	Name      *string `json:"name,omitempty"`
+	Location  string  `json:"location"`
+	Image     string  `json:"image"`
+	Plan      string  `json:"plan"`
+	Billing   string  `json:"billing"`
+	Access    string  `json:"access"`
+	SSHKeyID  string  `json:"ssh_key_id"`
+	UserData  *string `json:"user_data,omitempty"`
+	PromoCode *string `json:"promo_code,omitempty"`
 }
 
 func (c *Client) CreateServer(ctx context.Context, req CreateServerRequest, idempotencyKey string) (*Server, error) {
@@ -92,8 +93,11 @@ type PriceEstimate struct {
 	FitsBalance  *bool  `json:"fits_balance"`
 }
 
-func (c *Client) EstimatePrice(ctx context.Context, location, image, plan, billing string) (*PriceEstimate, error) {
+func (c *Client) EstimatePrice(ctx context.Context, location, image, plan, billing, promoCode string) (*PriceEstimate, error) {
 	q := url.Values{"location": {location}, "image": {image}, "plan": {plan}, "billing": {billing}}
+	if promoCode != "" {
+		q.Set("promo_code", promoCode)
+	}
 	var out PriceEstimate
 	if err := c.Do(ctx, http.MethodGet, "/price-estimate?"+q.Encode(), nil, nil, &out); err != nil {
 		return nil, err
