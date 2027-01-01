@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.4 (2027-01-01)
 
 - `cloudvix_server`: changing `plan` to a bigger plan upgrades the server in place, with its disk and address kept. A smaller plan still replaces the server, now with a warning.
 

@@ -1,7 +1,7 @@
 # terraform-provider-cloudvix
 Terraform and OpenTofu provider for [Cloudvix](https://cloudvix.com) virtual servers (EU locations, hourly or daily billing from a prepaid balance).
 
-**Version 0.1.3** (published). Registry: [registry.terraform.io/providers/getcloudvix/cloudvix](https://registry.terraform.io/providers/getcloudvix/cloudvix). Step-by-step guide on the site: [cloudvix.com/docs/terraform](https://cloudvix.com/docs/terraform). Full reference for every resource and data source is in [`docs/`](docs/).
+**Version 0.1.4** (published). Registry: [registry.terraform.io/providers/getcloudvix/cloudvix](https://registry.terraform.io/providers/getcloudvix/cloudvix). Step-by-step guide on the site: [cloudvix.com/docs/terraform](https://cloudvix.com/docs/terraform). Full reference for every resource and data source is in [`docs/`](docs/).
 
 ## What it does
 
